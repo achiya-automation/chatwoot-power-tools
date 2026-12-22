@@ -1,4 +1,5 @@
-import { useEffect, useRef } from 'react';
+import { createContext, useContext, useEffect, useId, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import Button from './Button.jsx';
 import useT from '../../useT.js';
@@ -16,6 +17,24 @@ const M = {
   en: { close: 'Close' },
 };
 
+const ModalDepth = createContext(0);
+const activeModals = [];
+let bodyOverflow;
+const topModal = () => activeModals.reduce((top, modal) => (
+  !top || modal.depth >= top.depth ? modal : top
+), null);
+
+// Undo notifications render above dialogs. Their actions belong to the active
+// operation and must remain reachable without exposing the rest of the page.
+const notificationScopes = () => [...document.querySelectorAll('[data-modal-focus-scope]')];
+
+function focusableElements(panel) {
+  return [...panel.querySelectorAll('button, a[href], input, select, textarea, [tabindex], [contenteditable="true"]')]
+    .filter((el) => el.tabIndex >= 0 && !el.matches(':disabled')
+      && !el.closest('[hidden], [inert], [aria-hidden="true"]')
+      && getComputedStyle(el).display !== 'none' && getComputedStyle(el).visibility !== 'hidden');
+}
+
 export default function Modal({
   open,
   onClose,
@@ -25,49 +44,81 @@ export default function Modal({
   variant = 'center',
   size = 'md', // sm | md | lg | xl
   closeOnOverlay = true,
+  'aria-label': ariaLabel,
 }) {
   const t = useT(M);
   const panelRef = useRef(null);
-  const previouslyFocused = useRef(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  const depth = useContext(ModalDepth);
+  const titleId = useId();
 
   useEffect(() => {
     if (!open) return undefined;
 
-    previouslyFocused.current = document.activeElement;
+    const previouslyFocused = document.activeElement;
+    const modal = { panel: panelRef.current, depth };
+    activeModals.push(modal);
 
     const handleKey = (e) => {
-      if (e.key === 'Escape') onClose?.();
+      if (topModal() !== modal || e.defaultPrevented) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeRef.current?.();
+      } else if (e.key === 'Tab') {
+        const items = [modal.panel, ...notificationScopes()].flatMap(focusableElements);
+        const index = items.indexOf(document.activeElement);
+        const next = index < 0 ? (e.shiftKey ? items.length - 1 : 0)
+          : (index + (e.shiftKey ? -1 : 1) + items.length) % items.length;
+        e.preventDefault();
+        (items[next] || modal.panel).focus();
+      }
+    };
+    const containFocus = (e) => {
+      if (topModal() === modal && !modal.panel.contains(e.target)
+        && !notificationScopes().some((scope) => scope.contains(e.target))) modal.panel.focus();
     };
     document.addEventListener('keydown', handleKey);
+    document.addEventListener('focusin', containFocus);
 
     // נעילת גלילה ברקע
-    const prevOverflow = document.body.style.overflow;
+    if (activeModals.length === 1) bodyOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
 
     // העברת פוקוס לפאנל
     const t = window.setTimeout(() => {
-      panelRef.current?.focus();
+      if (topModal() === modal) modal.panel.focus();
     }, 0);
 
     return () => {
       document.removeEventListener('keydown', handleKey);
-      document.body.style.overflow = prevOverflow;
+      document.removeEventListener('focusin', containFocus);
+      activeModals.splice(activeModals.indexOf(modal), 1);
+      if (!activeModals.length) document.body.style.overflow = bodyOverflow;
       window.clearTimeout(t);
       // החזרת פוקוס לאלמנט הקודם
-      if (previouslyFocused.current instanceof HTMLElement) {
-        previouslyFocused.current.focus();
+      if (previouslyFocused instanceof HTMLElement && previouslyFocused.isConnected
+        && (!topModal() || topModal().panel.contains(previouslyFocused))) {
+        previouslyFocused.focus();
       }
     };
-  }, [open, onClose]);
+  }, [open, depth]);
 
   if (!open) return null;
 
+  // רוחבי ה-Dialog של המקור. המידות הישנות (md=xl, lg=3xl, xl=5xl) נשמרות כאן כערכי
+  // wide-* כי העורך ותצוגות רחבות אחרות באמת צריכים אותן — קריאה עם size רגיל מקבלת
+  // את המידה הנייטיבית המדויקת.
   const widthMap = {
-    sm: 'max-w-md',
-    md: 'max-w-xl',
+    sm: 'max-w-sm',
+    md: 'max-w-md',
+    lg: 'max-w-lg',
+    xl: 'max-w-xl',
     '2xl': 'max-w-2xl',
-    lg: 'max-w-3xl',
-    xl: 'max-w-5xl',
+    '3xl': 'max-w-3xl',
+    'wide-lg': 'max-w-3xl',
+    'wide-xl': 'max-w-5xl',
   };
 
   const isDrawer = variant === 'drawer';
@@ -84,17 +135,19 @@ export default function Modal({
         'animate-[slideIn_.2s_ease-out]',
       ].join(' ')
     : [
-        'relative w-full bg-n-solid-1 rounded-xl shadow-2xl flex flex-col',
-        'border border-n-weak max-h-[90vh]',
+        // Dialog.vue: משטח מטושטש bg-n-alpha-3 + blur, בלי border, p-6 עם gap-6
+        'relative w-full bg-n-alpha-3 backdrop-blur-[100px] rounded-xl shadow-xl flex flex-col gap-6 p-6',
+        'max-h-[90vh] min-w-0',
         widthMap[size] || widthMap.md,
         'animate-[modalIn_.2s_ease-out]', // כניסת fade+zoom (זהה לתחושת Dialog ב-Chatwoot)
       ].join(' ');
 
-  return (
+  return createPortal(
+    <ModalDepth.Provider value={depth + 1}>
     <div className={overlayClasses} role="presentation">
       {/* overlay */}
       <div
-        className="absolute inset-0 bg-n-overlay-default backdrop-blur-[1px] animate-[overlayIn_.15s_ease-out]"
+        className="absolute inset-0 bg-n-alpha-black1 backdrop-blur-[4px] animate-[overlayIn_.15s_ease-out]"
         onClick={closeOnOverlay ? onClose : undefined}
         aria-hidden="true"
       />
@@ -103,14 +156,15 @@ export default function Modal({
         ref={panelRef}
         role="dialog"
         aria-modal="true"
-        aria-label={typeof title === 'string' ? title : undefined}
+        aria-labelledby={title ? titleId : undefined}
+        aria-label={title ? undefined : ariaLabel}
         tabIndex={-1}
         className={panelClasses}
       >
         {/* כותרת */}
         {title ? (
-          <div className="flex items-center justify-between px-5 py-4 border-b border-n-weak shrink-0">
-            <h2 className="text-base font-semibold text-n-slate-12">{title}</h2>
+          <div className="flex items-start justify-between gap-3 shrink-0">
+            <h2 id={titleId} className="min-w-0 break-words text-base font-medium leading-6 text-n-slate-12 m-0">{title}</h2>
             <Button
               variant="ghost"
               color="slate"
@@ -119,21 +173,24 @@ export default function Modal({
               icon={X}
               aria-label={t('close')}
               onClick={onClose}
+              disabled={!onClose}
             />
           </div>
         ) : null}
 
         {/* תוכן */}
-        <div className="px-5 py-4 overflow-y-auto grow">{children}</div>
+        <div className="overflow-y-auto grow min-h-0">{children}</div>
 
         {/* פעולות */}
         {footer ? (
-          <div className="flex items-center justify-end gap-2 px-5 py-4 border-t border-n-weak shrink-0">
+          <div className="flex flex-wrap items-center justify-end gap-3 shrink-0">
             {footer}
           </div>
         ) : null}
       </div>
     </div>
+    </ModalDepth.Provider>,
+    document.body
   );
 }
 

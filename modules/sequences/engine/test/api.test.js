@@ -6,19 +6,20 @@
 
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { setupDb } from './helpers.js';
 import http from 'node:http';
 import { handleAction, initStore, resolveDisplayId } from '../src/store.js';
 import { createApp } from '../src/api.js';
 import { getPool, query } from '../src/db.js';
-import { runMigrations } from '../src/migrate.js';
+import { perAccountIntakeToken } from '../src/journeyIntake.js';
 
 const cfg = { databaseUrl: process.env.DATABASE_URL_TEST };
 const pool = getPool(cfg);
 initStore(cfg);
 
 beforeEach(async () => {
-  await runMigrations(pool);
-  await query('TRUNCATE drip.enrollments, drip.sequence_steps, drip.sequences CASCADE');
+  await setupDb(pool);
+  await query('TRUNCATE drip.enrollments, drip.sequence_steps, drip.sequences, drip.template_media CASCADE');
 });
 
 // ── Test from brief: save then list returns the sequence ──
@@ -226,4 +227,130 @@ test('createApp: /media + /health public, /drip-api requires a Chatwoot session'
     await new Promise((resolve) => server.close(resolve));
     initStore(cfg); // restore global store config for any subsequent test
   }
+});
+
+test('createApp: journey intake is public only with its account-scoped Basic credential', async () => {
+  const master = 'test-only-intake-master';
+  const app = createApp({
+    databaseUrl: process.env.DATABASE_URL_TEST,
+    chatwootBaseUrl: 'http://chatwoot.invalid',
+    mediaDir: '/tmp',
+    journeyIntakeSecret: master,
+    fetchImpl: async () => ({ status: 401, json: async () => ({}) }),
+  });
+  const server = http.createServer(app);
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const headers = { 'content-type': 'application/json', connection: 'close' };
+  try {
+    const missing = await fetch(`${base}/drip-api/journey-intake/14`, {
+      method: 'POST', headers, body: '{}',
+    });
+    assert.equal(missing.status, 404, 'the public route hides itself without its credential');
+
+    const wrongAccount = Buffer.from(`make:${perAccountIntakeToken(master, 15)}`).toString('base64');
+    const wrong = await fetch(`${base}/drip-api/journey-intake/14`, {
+      method: 'POST', headers: { ...headers, authorization: `Basic ${wrongAccount}` }, body: '{}',
+    });
+    assert.equal(wrong.status, 404, 'a credential derived for another account is rejected');
+
+    const account14 = Buffer.from(`make:${perAccountIntakeToken(master, 14)}`).toString('base64');
+    const authenticated = await fetch(`${base}/drip-api/journey-intake/14`, {
+      method: 'POST', headers: { ...headers, authorization: `Basic ${account14}` }, body: '{}',
+    });
+    assert.equal(authenticated.status, 400, 'valid auth reaches intake payload validation');
+    assert.deepEqual(await authenticated.json(), { ok: false, error: 'invalid_journey_id' });
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    initStore(cfg);
+  }
+});
+
+test('createApp: in-flight journey intake returns Make-retryable 503 + Retry-After', async () => {
+  const master = 'test-only-intake-master';
+  const journeyId = '22222222-2222-4222-8222-222222222222';
+  await query('TRUNCATE drip.journey_intakes, drip.journey_runs, drip.journeys CASCADE');
+  await query(`INSERT INTO public.inboxes (id, account_id, name, channel_type)
+               VALUES (40, 14, 'Official WhatsApp', 'Channel::Whatsapp')
+               ON CONFLICT (id) DO UPDATE SET account_id=14, channel_type='Channel::Whatsapp'`);
+  await query(
+    `INSERT INTO drip.journeys (id, account_id, name, status, trigger, graph)
+     VALUES ($1::uuid, 14, 'External intake', 'active',
+             '{"external":true,"inbox_ids":[40]}',
+             '{"nodes":[{"id":"t","type":"trigger","data":{}}],"edges":[]}')`,
+    [journeyId]
+  );
+  await query(
+    `INSERT INTO drip.journey_intakes
+       (account_id, journey_id, source, external_id, status, attempt_id, lease_until)
+     VALUES (14, $1::uuid, 'facebook_lead_ads', 'fb-in-flight', 'processing',
+             '33333333-3333-4333-8333-333333333333'::uuid, now() + interval '2 minutes')`,
+    [journeyId]
+  );
+
+  const app = createApp({
+    databaseUrl: process.env.DATABASE_URL_TEST,
+    chatwootBaseUrl: 'http://chatwoot.invalid',
+    mediaDir: '/tmp',
+    journeyIntakeSecret: master,
+  });
+  const server = http.createServer(app);
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const auth = Buffer.from(`make:${perAccountIntakeToken(master, 14)}`).toString('base64');
+  try {
+    const response = await fetch(
+      `http://127.0.0.1:${server.address().port}/drip-api/journey-intake/14`,
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Basic ${auth}`,
+          connection: 'close',
+        },
+        body: JSON.stringify({
+          journey_id: journeyId,
+          source: 'facebook_lead_ads',
+          external_id: 'fb-in-flight',
+          inbox_id: 40,
+          contact: { phone: '+972501234567' },
+          custom_attributes: { airtable_lead_id: 'rec-in-flight' },
+        }),
+      }
+    );
+    assert.equal(response.status, 503);
+    assert.equal(response.headers.get('retry-after'), '5');
+    assert.deepEqual(await response.json(), { ok: false, error: 'intake_processing' });
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    initStore(cfg);
+  }
+});
+
+// ── template_media: מאגר "מדיה קבועה לכל תבנית" (migration 019) ──────────────────
+// מקור-אמת יחיד שממנו הצ'אט/הקמפיינים ממלאים אוטומטית את שדה ה-media_url של תבנית עם
+// media header, במקום לבחור מדיה בכל שליחה.
+test('save_template_media then template_media returns the map', async () => {
+  await handleAction(7, 'save_template_media', { template_name: 'promo_new_16', media_url: 'https://ex.com/a.jpg' });
+  const r = await handleAction(7, 'template_media', {});
+  assert.equal(r.data.promo_new_16, 'https://ex.com/a.jpg');
+});
+
+test('save_template_media upserts — last write wins', async () => {
+  await handleAction(7, 'save_template_media', { template_name: 'promo_new_16', media_url: 'https://ex.com/a.jpg' });
+  await handleAction(7, 'save_template_media', { template_name: 'promo_new_16', media_url: 'https://ex.com/b.jpg' });
+  const r = await handleAction(7, 'template_media', {});
+  assert.equal(r.data.promo_new_16, 'https://ex.com/b.jpg');
+});
+
+test('template_media is scoped per account', async () => {
+  await handleAction(7, 'save_template_media', { template_name: 't', media_url: 'https://ex.com/7.jpg' });
+  const other = await handleAction(8, 'template_media', {});
+  assert.equal(other.data.t, undefined, 'account 8 must not see account 7 media');
+});
+
+test('save_template_media rejects a non-http url', async () => {
+  await assert.rejects(
+    () => handleAction(7, 'save_template_media', { template_name: 't', media_url: 'javascript:alert(1)' }),
+    /http/i
+  );
 });

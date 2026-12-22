@@ -1,7 +1,7 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { getPool, query } from '../src/db.js';
-import { runMigrations } from '../src/migrate.js';
+import { setupDb, relaxCompliance } from './helpers.js';
 import { parseExternalError, reconcileDeliveries } from '../src/reconcile.js';
 
 /*
@@ -23,9 +23,10 @@ function fakeClient() {
 }
 
 beforeEach(async () => {
-  await runMigrations(pool);
+  await setupDb(pool);
   await query('TRUNCATE drip.enrollments, drip.sequence_steps, drip.sequences, drip.sent_messages CASCADE');
   await pool.query('TRUNCATE public.conversations, public.contacts, public.messages');
+  await relaxCompliance(pool);
 });
 
 async function seed({ status = 'completed', step = 2 } = {}) {
@@ -173,6 +174,49 @@ test('transient cap (131049) reschedules a retry instead of failing the enrollme
   assert.equal(client.patches.length, 0, 'no "stuck" patch — it is retrying');
 });
 
+// ── ⭐ the LAST cap failure must ALSO rewind the pointer, not just suppress ──────
+// When cap_failures hits max_cap_failures the contact is suppressed — but the enrollment
+// deliberately stays active, because a reply opens a service window where Meta's cap does
+// not apply, and then "she gets everything she missed". That promise was broken: this branch
+// returned WITHOUT re-arming, so current_step stayed on the step AFTER the one that never
+// arrived. The lead was left standing past a message she never saw, and the moment she
+// replied she'd be served the continuation of a story she never heard the start of.
+// (production, 2026-07-14: 293 leads past an undelivered step, 197 of them 3 steps ahead.)
+test('⭐ the cap failure that SUPPRESSES her still rewinds current_step to the failed step', async () => {
+  const seq = (await query(
+    `INSERT INTO drip.sequences(account_id,key,display_name) VALUES (1,'cap','רצף') RETURNING id`
+  ))[0].id;
+  await query(`INSERT INTO drip.sequence_steps(sequence_id,step_order,template_name) VALUES ($1,1,'t1'),($1,2,'t2')`, [seq]);
+  await pool.query(`INSERT INTO public.contacts(id,account_id,name) VALUES (555,1,'דנה')`);
+  const enr = (await query(
+    `INSERT INTO drip.enrollments(account_id,conversation_id,contact_id,sequence_id,current_step,status)
+     VALUES (1,7001,555,$1,2,'active') RETURNING id`, [seq]
+  ))[0].id;
+
+  // she is one failure away from the cap (default max_cap_failures = 2).
+  // contact_state is not truncated by beforeEach, so upsert rather than insert.
+  await query(
+    `INSERT INTO drip.contact_state(account_id,contact_id,cap_failures) VALUES (1,555,1)
+     ON CONFLICT (account_id,contact_id) DO UPDATE SET cap_failures = 1, suppressed_at = NULL`
+  );
+
+  // step 1 was the send that Meta blocked — she never saw it
+  await seedMessage(930, 3, '131049: This message was not delivered to maintain healthy ecosystem engagement');
+  await seedSent(enr, seq, 930, 1);
+
+  await reconcileDeliveries(pool, fakeClient(), 1, new Date('2026-06-23T12:00:00Z'),
+    { maxDeliveryRetries: 3, deliveryRetryHours: 24 });
+
+  const cs = (await query('SELECT cap_failures, suppressed_at, suppressed_reason FROM drip.contact_state WHERE contact_id=555'))[0];
+  assert.equal(Number(cs.cap_failures), 2, 'the failure was counted');
+  assert.ok(cs.suppressed_at, 'and she is suppressed — we stop initiating marketing');
+
+  const e = (await query('SELECT status, current_step FROM drip.enrollments WHERE id=$1', [enr]))[0];
+  assert.equal(e.status, 'active', 'enrollment stays active — a reply can still revive her');
+  assert.equal(e.current_step, 1,
+    'pointer rewound to the step she never received — otherwise a reply serves her step 2 first');
+});
+
 test('130472 (frequency-cap experiment) also retries', async () => {
   const { seq, enr } = await seed({ status: 'active', step: 2 });
   await seedMessage(912, 3, '130472: User is part of an experiment');
@@ -183,17 +227,27 @@ test('130472 (frequency-cap experiment) also retries', async () => {
   assert.equal(e.current_step, 1);
 });
 
-test('transient cap gives up (failed) after maxDeliveryRetries attempts', async () => {
+// ── ⛔ a CAP must NEVER fail the enrollment, no matter how many times it repeats ──
+// This test used to assert the opposite: "after 3 attempts → give up gracefully". That rule
+// deleted the best audience in the list. 324 of the 335 failed enrollments on this account
+// died on 131049 — among them 65 leads who had REPLIED and 134 who had READ. 131049 is a
+// SOFT error: Meta's per-user cap is temporary, adapts on its own, and is lifted entirely
+// inside an open service window. The lead stays active and cools down on the SAME step; the
+// only thing that ever stops her is contact-level saturation (which suppresses, not fails).
+// Chasing her with retries is what manufactures the block in the first place.
+test('⛔ repeated 131049 NEVER fails the enrollment — it cools down on the same step', async () => {
   const { seq, enr } = await seed({ status: 'active', step: 1 });
-  await seedFailedSent(enr, seq, 1); // attempt 1 (already failed)
-  await seedFailedSent(enr, seq, 1); // attempt 2 (already failed)
+  await seedFailedSent(enr, seq, 1);
+  await seedFailedSent(enr, seq, 1);
   await seedMessage(913, 3, '131049: still capped');
-  await seedSent(enr, seq, 913, 1); // attempt 3 → at the cap of 3
+  await seedSent(enr, seq, 913, 1);   // a third cap in a row
   const client = fakeClient();
-  await reconcileDeliveries(pool, client, 1, new Date(), { maxDeliveryRetries: 3, deliveryRetryHours: 24 });
-  const e = (await query('SELECT status FROM drip.enrollments WHERE id=$1', [enr]))[0];
-  assert.equal(e.status, 'failed', 'after 3 attempts → give up gracefully');
-  assert.deepEqual(client.patches[0], { cid: 7001, attrs: { seq_state: 'failed' } });
+  await reconcileDeliveries(pool, client, 1, new Date(), {});
+  const e = (await query('SELECT status, current_step, next_send_at FROM drip.enrollments WHERE id=$1', [enr]))[0];
+  assert.notEqual(e.status, 'failed', 'a soft cap must not delete a reachable lead');
+  assert.equal(e.current_step, 1, 'stays on the step she never received');
+  assert.ok(new Date(e.next_send_at) > new Date(), 'cooled down into the future, not retried now');
+  assert.equal(client.patches.length, 0, 'no "failed" badge — she is not failed');
 });
 
 test('permanent code (131026) still fails immediately — no retry', async () => {

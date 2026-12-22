@@ -1,11 +1,9 @@
-/* גופן Inter — זהה ל-Chatwoot. נטען מ-@fontsource (משקלים סטנדרטיים).
-   המשקלים המותאמים (420/440/460/520/620) ב-tailwind.config מתרנדרים דרך
-   font-variation אם זמין, אחרת מתעגלים למשקל הסטטי הקרוב. */
-@import '@fontsource/inter/300.css';
-@import '@fontsource/inter/400.css';
-@import '@fontsource/inter/500.css';
-@import '@fontsource/inter/600.css';
-@import '@fontsource/inter/700.css';
+/* גופן Inter — גופן *משתנה*, בדיוק כמו ב-Chatwoot
+   (shared/assets/fonts/inter.scss: InterVariable.woff2, font-weight: 100 900).
+   קודם נטענו כאן חמישה קבצים סטטיים, ולכן המשקלים המדויקים שהמערכת מבקשת
+   (420/440/460/520/620 ב-tailwind.config) נצמדו למשקל הקרוב במקום להתרנדר כמותם —
+   הבדל דק אבל נוכח בכל טקסט בממשק. */
+@import '@fontsource-variable/inter';
 
 /* CSS variables של Chatwoot (light + dark) */
 @import './chatwoot-tokens.css';
@@ -40,7 +38,29 @@
   }
 }
 
-/* אנימציית כניסה למגירה (Drawer). RTL: נכנסת משמאל. */
+/* יוטיליטיז טיפוגרפיה של Chatwoot — הועתקו אחד-לאחד מ-_woot.scss (4.16.1),
+   כדי שרכיבים שמיושרים למקור (BaseTable ועוד) ישתמשו באותם שמות בדיוק. */
+@layer components {
+  .text-body-main {
+    @apply font-inter text-sm font-420;
+    line-height: 21px;
+    letter-spacing: -0.28px;
+  }
+  .text-heading-3 {
+    @apply font-inter text-sm font-medium;
+    line-height: 21px;
+    letter-spacing: -0.27px;
+  }
+  .text-label-small {
+    @apply font-inter text-xs font-440;
+    line-height: 16px;
+    letter-spacing: -0.24px;
+  }
+}
+
+/* אנימציית כניסה למגירה (Drawer). ה-overlay ממקם את הפאנל ב-justify-start
+   (לוגי: ב-RTL זה הקצה הימני), ולכן גם הכניסה חייבת להיות תלוית-כיוון —
+   translateX הוא פיזי, אז ב-RTL נדרש keyframe הפוך. */
 @keyframes slideIn {
   from {
     transform: translateX(-100%);
@@ -50,6 +70,19 @@
     transform: translateX(0);
     opacity: 1;
   }
+}
+@keyframes slideInRtl {
+  from {
+    transform: translateX(100%);
+    opacity: 0.4;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+[dir='rtl'] [class*='slideIn'] {
+  animation-name: slideInRtl;
 }
 
 /* כניסת מודאל ממורכז — fade + zoom עדין (זהה לתחושת ה-Dialog של Chatwoot) */
@@ -70,10 +103,10 @@
   to { opacity: 1; }
 }
 
-/* כניסת toast — מלמטה למעלה */
+/* כניסת toast — מלמעלה (ה-viewport מעוגן top-center כמו SnackbarContainer) */
 @keyframes toastIn {
   from {
-    transform: translateY(12px);
+    transform: translateY(-12px);
     opacity: 0;
   }
   to {
@@ -97,4 +130,17 @@
     animation-iteration-count: 1 !important;
     transition-duration: 0.001ms !important;
   }
+}
+
+/* ── הדפסה / PDF (דוח קמפיין ללקוח) ─────────────────────────────────────────
+   window.print() מתוך תצוגת הפירוט: מסתירים פקדים, כופים טקסט כהה על רקע לבן
+   (גם במצב כהה), פותחים אזורים נגללים, ומציגים חותמת "הופק ב־". */
+.print-only { display: none; }
+@media print {
+  .no-print { display: none !important; }
+  html, body { background: #fff !important; }
+  * { color: #000 !important; background: transparent !important; text-shadow: none !important; }
+  .print-only { display: block !important; }
+  [class*="max-h-"], [class*="overflow-"] { max-height: none !important; overflow: visible !important; }
+  tr { page-break-inside: avoid; }
 }

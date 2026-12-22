@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import useRequestScope from '../lib/useRequestScope.js';
 import { Search, Loader2, Check, UserRound } from 'lucide-react';
 import Modal from './ui/Modal.jsx';
 import Button from './ui/Button.jsx';
@@ -29,8 +30,8 @@ const M = {
     addTitle: 'הוספת ליד לסדרה',
     noSeqOption: 'ללא סדרה (הסרה)',
     noSeqOptionDesc: 'הליד לא יקבל הודעות סדרה',
-    offParen: '(כבוי)',
-    seqOffHint: 'הסדרה כבויה — השליחה תתחיל כשתופעל',
+    offParen: '(סגורה לצירוף)',
+    seqOffHint: 'הסדרה סגורה לצירוף לידים חדשים — הליד ימתין ויצטרף כשתיפתח',
     actionFailed: 'הפעולה נכשלה',
     theLead: 'הליד',
     removeTitle: 'להסיר את הליד מהסדרה?',
@@ -45,13 +46,15 @@ const M = {
     startTitle: 'להתחיל את הסדרה?',
     startDesc: '{who} יתחיל לקבל את הודעות הסדרה «{name}»{offNote}.',
     startConfirm: 'התחל סדרה',
-    seqOffNote: ' (הסדרה כבויה — השליחה תתחיל כשתופעל)',
+    seqOffNote: ' (הסדרה סגורה לצירוף לידים חדשים — הליד ימתין ויצטרף כשתיפתח)',
     change: 'שינוי',
     searchPlaceholder: 'חיפוש איש קשר לפי שם, טלפון או אימייל…',
     searchAria: 'חיפוש איש קשר',
     searching: 'מחפש…',
     noContactsFound: 'לא נמצאו אנשי קשר',
     noContacts: 'אין אנשי קשר',
+    searchFailed: 'חיפוש אנשי הקשר נכשל',
+    retry: 'ניסיון נוסף',
     inSeqBadge: 'בסדרה',
     seqLabel: 'סדרה',
     seqPlaceholder: 'בחר סדרה…',
@@ -64,8 +67,8 @@ const M = {
     addTitle: 'Add lead to sequence',
     noSeqOption: 'No sequence (remove)',
     noSeqOptionDesc: 'The lead will not receive sequence messages',
-    offParen: '(off)',
-    seqOffHint: 'The sequence is off — sending will start once it is enabled',
+    offParen: '(closed to new leads)',
+    seqOffHint: 'This sequence is closed to new enrolments — the lead will wait and join once it reopens',
     actionFailed: 'The action failed',
     theLead: 'the lead',
     removeTitle: 'Remove the lead from the sequence?',
@@ -80,13 +83,15 @@ const M = {
     startTitle: 'Start the sequence?',
     startDesc: '{who} will start receiving messages from the sequence «{name}»{offNote}.',
     startConfirm: 'Start sequence',
-    seqOffNote: ' (the sequence is off — sending will start once it is enabled)',
+    seqOffNote: ' (the sequence is closed to new enrolments — the lead will wait and join once it reopens)',
     change: 'Change',
     searchPlaceholder: 'Search contact by name, phone, or email…',
     searchAria: 'Search contact',
     searching: 'Searching…',
     noContactsFound: 'No contacts found',
     noContacts: 'No contacts',
+    searchFailed: 'Contact search failed',
+    retry: 'Retry',
     inSeqBadge: 'In sequence',
     seqLabel: 'Sequence',
     seqPlaceholder: 'Select sequence…',
@@ -117,6 +122,10 @@ export default function AssignSequenceModal({ open, onClose, accountId, sequence
   const [confirm, setConfirm] = useState(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [searchError, setSearchError] = useState('');
+  const [searchAttempt, setSearchAttempt] = useState(0);
+  const savingRef = useRef(false);
+  const beginAssign = useRequestScope(`${accountId}:${open}:${fixedContact?.contact_id ?? ''}`);
 
   // איפוס בכל פתיחה (וכשמחליפים את הליד הקבוע)
   useEffect(() => {
@@ -127,52 +136,60 @@ export default function AssignSequenceModal({ open, onClose, accountId, sequence
     setResults([]);
     setError('');
     setConfirm(null);
-  }, [open, fixedContact]);
+  }, [open, accountId, fixedContact?.contact_id, fixedContact?.sequence]);
 
   // חיפוש אנשי קשר (debounced) — רק במצב "ליד חדש"
   useEffect(() => {
     if (!open || fixedContact) return;
     let alive = true;
     setSearching(true);
+    setSearchError('');
     const t = setTimeout(async () => {
       try {
         const r = await searchContacts(q, accountId);
         if (alive) setResults(Array.isArray(r) ? r : []);
       } catch {
-        if (alive) setResults([]);
+        if (alive) { setResults([]); setSearchError(translate(M, 'searchFailed')); }
       } finally {
         if (alive) setSearching(false);
       }
     }, 250);
     return () => { alive = false; clearTimeout(t); };
-  }, [q, open, fixedContact, accountId]);
+  }, [q, open, fixedContact?.contact_id, accountId, searchAttempt]);
 
+  // ⚠️ הסימון הוא על "האם הליד יצטרף", ולכן enrollEnabled בלבד. `enabled` הוא נגזרת
+  // (enrollEnabled || sendEnabled) ורצף שנסגר לצירוף אך ממשיך לשלוח לקיימים נראה דרכה תקין.
   const seqOptions = [
     { value: '', label: t('noSeqOption'), description: t('noSeqOptionDesc') },
     ...sequences.map((s) => ({
       value: s.key,
-      label: s.enabled ? s.name : `${s.name} ${t('offParen')}`,
-      description: s.enabled ? undefined : t('seqOffHint'),
+      label: s.enrollEnabled ? s.name : `${s.name} ${t('offParen')}`,
+      description: s.enrollEnabled ? undefined : t('seqOffHint'),
     })),
   ];
 
   // ביצוע בפועל (אחרי אישור)
   const doAssign = useCallback(async () => {
-    if (!picked) return;
+    if (!picked || savingRef.current) return;
+    savingRef.current = true;
+    const current = beginAssign();
     setSaving(true);
     setError('');
     try {
       await setSequenceByContact(picked.contact_id, seqKey, accountId);
+      if (!current()) return;
       setConfirm(null);
       onDone?.();
       onClose?.();
     } catch (e) {
+      if (!current()) return;
       setError(e.message || translate(M, 'actionFailed'));
       setConfirm(null);
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
-  }, [picked, seqKey, accountId, onDone, onClose]);
+  }, [picked, seqKey, accountId, onDone, onClose, beginAssign]);
 
   // בקשת אישור — נוסח לפי סוג הפעולה (שיוך / החלפה / הסרה)
   const requestAssign = () => {
@@ -209,7 +226,7 @@ export default function AssignSequenceModal({ open, onClose, accountId, sequence
       });
       return;
     }
-    const offNote = target && target.enabled === false ? translate(M, 'seqOffNote') : '';
+    const offNote = target && target.enrollEnabled === false ? translate(M, 'seqOffNote') : '';
     setConfirm({
       tone: 'info',
       title: translate(M, 'startTitle'),
@@ -260,6 +277,11 @@ export default function AssignSequenceModal({ open, onClose, accountId, sequence
                 {searching ? (
                   <div className="flex items-center justify-center gap-2 py-8 text-sm text-n-slate-11">
                     <Loader2 size={16} className="animate-spin" aria-hidden="true" /> {t('searching')}
+                  </div>
+                ) : searchError ? (
+                  <div role="alert" className="flex flex-col items-center gap-2 py-6 text-sm text-n-ruby-11">
+                    {searchError}
+                    <Button variant="ghost" color="ruby" onClick={() => setSearchAttempt((n) => n + 1)}>{t('retry')}</Button>
                   </div>
                 ) : results.length === 0 ? (
                   <div className="py-8 text-center text-sm text-n-slate-11">

@@ -1,3 +1,11 @@
 .superpowers/
 .preview/
 deploy/.decommission*.log
+docs/superpowers/
+.DS_Store
+.claude/
+.rollback_*.csv
+/.cwpt-runtime/
+
+# browser session snapshots
+.playwright-cli/

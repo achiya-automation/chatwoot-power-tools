@@ -16,6 +16,19 @@ services:
       dockerfile: engine/Dockerfile
     container_name: cwpt-engine
     restart: unless-stopped
+    # Liveness: restart:unless-stopped covers crashes, but a HUNG process (event-loop stuck,
+    # DB pool deadlock) stays "Up" forever without this. The public /drip-api/health route
+    # answers before the auth gate; wget ships in the node:alpine base image. The autoheal
+    # label opts the engine into willfarrell/autoheal restarts on Chatwoot stacks that run
+    # it (both target servers do); harmless where no autoheal container exists.
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3100/drip-api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    labels:
+      - autoheal=true
     # No `depends_on: postgres`: install.sh always adds the engine to an ALREADY-RUNNING
     # Chatwoot (postgres is up before this runs), so start-ordering is moot — while a
     # hardcoded service name "postgres" would break stacks whose DB service is named
@@ -24,7 +37,13 @@ services:
     # restarted until it is.
     environment:
       # Least-privilege DB role connection string (install.sh -> lib/db.sh writes it).
-      DATABASE_URL: ${CWPT_DATABASE_URL}
+      DATABASE_URL: ${CWPT_DATABASE_URL:-}
+      # Exact --modules selection. The image is shared, but unselected routes, assets and
+      # background loops stay disabled at runtime.
+      CWPT_ENABLED_MODULES: ${CWPT_ENABLED_MODULES:-import,sequences,enhancements}
+      # Unique per installer run; public verification rejects a stale/wrong engine even
+      # when it has the same SPA build and module selection.
+      CWPT_DEPLOY_ID: ${CWPT_DEPLOY_ID:-}
       # Chatwoot rails service, reachable on the compose default network.
       # Overridable when the detected rails service name differs.
       CHATWOOT_BASE_URL: ${CWPT_CHATWOOT_BASE_URL:-http://rails:3000}
@@ -34,6 +53,25 @@ services:
       PORT: "3100"
       RECONCILE_INTERVAL: "60000"
       MEDIA_DIR: /app/media
+      # Shared secret with the Chatwoot-side jbuilder (deploy/chatwoot-sso-jbuilder) that signs a
+      # single-use sign-in ticket into the mobile app's dashboard-app URL — the only way the mobile
+      # WebView (empty cookie jar) reaches the panel without a second login. Empty = feature off;
+      # never defaulted (a guessable value would let anyone mint a ticket into any account).
+      DRIP_SSO_SECRET: ${DRIP_SSO_SECRET:-}
+      # Optional: POST {text} here the moment Meta resolves a NEW lead's first message, and the
+      # operator gets a WhatsApp ping (delivered / blocked). The path is the shared secret —
+      # anyone holding this URL can push a notification. Unset = alerts off.
+      NOTIFY_WEBHOOK_URL: ${CWPT_NOTIFY_WEBHOOK_URL:-}
+      # Flow Builder (journeys): Chatwoot pushes real-time events to this container at
+      # /drip-api/journey-hook/<token>, where <token>=HMAC(secret, account_id) per account
+      # (see config.js/perAccountHookToken). The master secret NEVER appears in the path or in
+      # public.webhooks — only the per-account HMAC does. Empty secret = no hook (tick-scan only).
+      JOURNEY_HOOK_SECRET: ${CWPT_JOURNEY_HOOK_SECRET:-}
+      JOURNEY_HOOK_BASE: http://cwpt-engine:3100
+      # External Journey intake (for example Make/Facebook Lead Ads). This secret is
+      # independent of the Chatwoot event-hook secret; the caller sends an account-scoped
+      # HMAC as an HTTP Basic password, never in the URL. Empty = endpoint disabled.
+      JOURNEY_INTAKE_SECRET: ${CWPT_JOURNEY_INTAKE_SECRET:-}
     volumes:
       - cwpt_media:/app/media
     ports:

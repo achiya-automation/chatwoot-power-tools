@@ -1,9 +1,11 @@
-import { Check, CheckCheck, Clock, AlertCircle } from 'lucide-react';
+import { Check, CheckCheck, Clock, AlertCircle, Image, Video, FileText } from 'lucide-react';
+import HeaderMedia from './HeaderMedia.jsx';
 import useT from '../../useT.js';
 
 /*
- * ChatBubble — בועת הודעת WhatsApp יוצאת, תואמת 1:1 למראה של Chatwoot.
- * מציגה את ההודעה *המלאה* כפי שהלקוח יקבל אותה: כותרת-מדיה, כותרת טקסט,
+ * ChatBubble — message content using Chatwoot's neutral template-preview surface
+ * (components-next/template-preview/WhatsAppTextTemplate.vue).
+ * מציגה את ההודעה *המלאה*: כותרת-מדיה, כותרת טקסט,
  * גוף (עם שבירת שורות אמיתית), footer וכפתורים — ולמטה meta של זמן + טיקים.
  *
  * שימוש כפול:
@@ -13,7 +15,7 @@ import useT from '../../useT.js';
  * props:
  *   text      — גוף ההודעה (כבר מורכב, עם השם של הלקוח)
  *   template  — אובייקט התבנית (header_format/header_text/footer_text/buttons)
- *   mediaUrl  — קישור מדיה לכותרת (IMAGE מוצג כתמונה)
+ *   mediaUrl  — קישור מדיה לכותרת (מוצג כתמונה/וידאו אמיתיים דרך HeaderMedia)
  *   meta      — { time, status } — status: delivered|failed|pending|scheduled
  */
 
@@ -38,7 +40,7 @@ const M = {
 };
 
 const MEDIA_HDR = { IMAGE: 'mediaImage', VIDEO: 'mediaVideo', DOCUMENT: 'mediaDocument' };
-const MEDIA_ICON = { IMAGE: '📷', VIDEO: '🎬', DOCUMENT: '📄' };
+const MEDIA_ICON = { IMAGE: Image, VIDEO: Video, DOCUMENT: FileText };
 
 function mediaFormat(template) {
   const f = String(template?.header_format || '').toUpperCase();
@@ -72,23 +74,21 @@ export default function ChatBubble({ text = '', template = null, mediaUrl = '', 
 
   return (
     <div
-      className={`relative w-fit max-w-[min(20rem,100%)] rounded-2xl rounded-ss-md border border-n-teal-5/50 bg-n-teal-3 px-3.5 py-2.5 text-n-slate-12 shadow-sm ${className}`}
+      className={`relative w-fit max-w-[min(20rem,100%)] rounded-xl bg-n-alpha-2 p-3 text-n-slate-12 ${className}`}
     >
-      {/* כותרת מדיה — תמונה אמיתית אם יש URL, אחרת חיווי סוג המדיה */}
+      {/* כותרת מדיה — המדיה עצמה כפי שהלקוח יראה אותה; רק אם אין קישור (או שהטעינה
+          נכשלה) יורדים לחיווי סוג המדיה */}
       {fmt ? (
-        fmt === 'IMAGE' && mediaUrl ? (
-          <img
-            src={mediaUrl}
-            alt=""
-            className="mb-2 max-h-44 w-full rounded-lg object-cover"
-            onError={(e) => { e.currentTarget.style.display = 'none'; }}
-          />
-        ) : (
-          <div className="mb-2 flex items-center gap-1.5 rounded-lg bg-n-alpha-2 px-2.5 py-3 text-xs text-n-slate-11">
-            <span aria-hidden="true">{MEDIA_ICON[fmt]}</span>
-            {t(MEDIA_HDR[fmt])} {t('inHeader')}{mediaUrl ? '' : ` ${t('linkWillBeSet')}`}
-          </div>
-        )
+        <HeaderMedia
+          format={fmt}
+          sources={[mediaUrl]}
+          fallback={
+            <div className="mb-2 flex items-center gap-1.5 rounded-lg bg-n-alpha-2 px-2.5 py-3 text-xs text-n-slate-11">
+              {MEDIA_ICON[fmt] ? (() => { const MediaIcon = MEDIA_ICON[fmt]; return <MediaIcon size={14} aria-hidden="true" className="shrink-0" />; })() : null}
+              {t(MEDIA_HDR[fmt])} {t('inHeader')}{mediaUrl ? '' : ` ${t('linkWillBeSet')}`}
+            </div>
+          }
+        />
       ) : null}
 
       {template?.header_text ? (
@@ -102,7 +102,7 @@ export default function ChatBubble({ text = '', template = null, mediaUrl = '', 
       ) : null}
 
       {buttons.length > 0 ? (
-        <div className="mt-2 flex flex-col gap-1 border-t border-n-teal-6/40 pt-2">
+        <div className="mt-2 flex flex-col gap-1 border-t border-n-weak pt-2">
           {buttons.map((b, i) => (
             <span
               key={i}

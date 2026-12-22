@@ -15,4 +15,7 @@ COPY engine/migrations ./migrations
 COPY webapp/dist /app/webapp-dist
 ENV WEBAPP_DIST=/app/webapp-dist
 
+# after the install, so that the cached dependency layer stays as it is
+ENV NODE_ENV=production
+
 CMD ["node", "src/index.js"]

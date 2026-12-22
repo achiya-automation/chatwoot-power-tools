@@ -24,8 +24,25 @@ const LABELS = {
     '132012': 'פורמט הפרמטרים אינו תואם לתבנית המאושרת',
     '131008': 'פרמטר חובה חסר בבקשה',
     '131000': 'שגיאה כללית של Meta — אפשר לנסות שוב',
+    '131048': 'Meta הגבילה זמנית את השליחה מהמספר העסקי — יותר מדי הודעות סומנו כספאם או נחסמו',
+    '130472': 'המספר של הנמען משתתף בניסוי של Meta — הודעות שיווקיות אליו אינן נמסרות כרגע',
     '470': 'חלון ההודעות (24 שעות) נסגר',
     '100': 'בקשת API שגויה — בדקו את הפרמטרים',
+    // סיבות מקומיות מ-ledger הקמפיינים (drip.campaign_send_snapshots) — לא קודים של
+    // Meta. אלה המקרים שבהם השליחה נעצרה בצד שלנו ולא הגיעה ל-Meta בכלל.
+    // חייב להישאר זהה ל-ERROR_LABELS ב-engine/src/campaignCsv.js.
+    no_phone: 'לא נשלח — לאיש הקשר אין מספר טלפון',
+    no_template_params: 'לא נשלח — לקמפיין לא הוגדרה תבנית',
+    liquid_blank: 'לא נשלח — שדה בהתאמה האישית של התבנית ריק אצל איש הקשר',
+    template_not_found: 'לא נשלח — התבנית לא נמצאה או אינה מאושרת בשפה שנבחרה',
+    send_failed: 'הבקשה ל-Meta נכשלה — הפרטים בלוג השרת',
+    no_attempt_record: 'לא נוצר ניסיון שליחה',
+    // סיבות דילוג של הצינור המקורי (4.17, campaign_recipients.error_message).
+    'Phone number is missing': 'לא נשלח — לאיש הקשר אין מספר טלפון',
+    'Template parameters are missing': 'לא נשלח — לקמפיין לא הוגדרה תבנית',
+    'Template parameters could not be resolved': 'לא נשלח — לא ניתן היה למלא את משתני התבנית עבור איש הקשר',
+    'Template name could not be resolved': 'לא נשלח — התבנית לא נמצאה או אינה מאושרת בשפה שנבחרה',
+    skipped: 'לא נשלח — דילוג',
   },
   en: {
     '131026': 'The message was not delivered — the number may not be on WhatsApp, may have blocked the business, or does not accept business messages',
@@ -39,8 +56,24 @@ const LABELS = {
     '132012': 'The parameter format does not match the approved template',
     '131008': 'A required parameter is missing from the request',
     '131000': 'General Meta error — you can try again',
+    '131048': 'Meta temporarily limited sending from the business number — too many messages were flagged as spam or blocked',
+    '130472': "The recipient's number is part of a Meta experiment — marketing messages to it are currently not delivered",
     '470': 'The messaging window (24 hours) has closed',
     '100': 'Invalid API request — check the parameters',
+    // Local reasons from the campaign ledger (drip.campaign_send_snapshots) — not Meta
+    // codes. Keep in sync with ERROR_LABELS in engine/src/campaignCsv.js.
+    no_phone: 'Not sent — the contact has no phone number',
+    no_template_params: 'Not sent — the campaign has no template configured',
+    liquid_blank: 'Not sent — a template personalization field is empty for this contact',
+    template_not_found: 'Not sent — the template was not found or is not approved in the selected language',
+    send_failed: 'The request to Meta failed — see the server log for details',
+    no_attempt_record: 'No send attempt was created',
+    // Native pipeline skip reasons (4.17, campaign_recipients.error_message).
+    'Phone number is missing': 'Not sent — the contact has no phone number',
+    'Template parameters are missing': 'Not sent — the campaign has no template configured',
+    'Template parameters could not be resolved': 'Not sent — the template variables could not be filled for this contact',
+    'Template name could not be resolved': 'Not sent — the template was not found or is not approved in the selected language',
+    skipped: 'Not sent — skipped',
   },
 };
 
@@ -83,6 +116,8 @@ const ACTIONS = {
     '132005': 'התבנית נדחתה או הושעתה ב-Meta — בחרו תבנית אחרת.',
     '132012': 'פורמט המשתנים אינו תואם — תקנו את המשתנים בעורך הרצף.',
     '131008': 'חסר משתנה חובה — מלאו את כל המשתנים בעורך הרצף.',
+    '131048': 'הקטינו את קצב השליחה ושפרו את איכות הרשימה; בדקו את דירוג האיכות ב-WhatsApp Manager לפני שליחה נוספת.',
+    '130472': 'אין פעולה בצד שלכם — נסו מאוחר יותר, או שלחו תבנית שאינה שיווקית.',
   },
   en: {
     '131026': 'Make sure the phone number is correct and the recipient uses WhatsApp. If it is correct — remove them from the sequence.',
@@ -95,6 +130,8 @@ const ACTIONS = {
     '132005': 'The template was rejected or suspended by Meta — choose a different template.',
     '132012': 'The variable format does not match — fix the variables in the sequence editor.',
     '131008': 'A required variable is missing — fill in all variables in the sequence editor.',
+    '131048': 'Slow down the send rate and improve list quality; check the quality rating in WhatsApp Manager before sending again.',
+    '130472': 'Nothing to fix on your side — try again later, or send a non-marketing template.',
   },
 };
 

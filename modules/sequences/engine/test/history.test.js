@@ -1,7 +1,7 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { getPool, query } from '../src/db.js';
-import { runMigrations } from '../src/migrate.js';
+import { setupDb, relaxCompliance } from './helpers.js';
 import { reconcileAccount } from '../src/reconcile.js';
 
 /*
@@ -14,8 +14,9 @@ const cfg = { databaseUrl: process.env.DATABASE_URL_TEST };
 const pool = getPool(cfg);
 
 beforeEach(async () => {
-  await runMigrations(pool);
+  await setupDb(pool);
   await query('TRUNCATE drip.enrollments, drip.sequence_steps, drip.sequences, drip.no_send_windows, drip.sent_messages CASCADE');
+  await relaxCompliance(pool);
 });
 
 // A client whose sendTemplate returns { id, content } like the real chatwoot.js.
@@ -24,6 +25,7 @@ const clientReturning = (content) => ({
   getContact: async () => ({ name: 'L', phone: '050' }),
   patchAttrs: async () => {},
   incomingSince: async () => false,
+  outgoingByHumanSince: async () => false,
 });
 
 test('reconcile records a sent_messages row with template, step and rendered content', async () => {
@@ -73,6 +75,7 @@ test('history is still recorded when the client returns a bare id (no content ob
   );
   // legacy/mock client returning a number — must not crash; logs empty content.
   const client = { sendTemplate: async () => 1, getContact: async () => ({ name: 'L' }), patchAttrs: async () => {}, incomingSince: async () => false };
+  outgoingByHumanSince: async () => false,
   await reconcileAccount(pool, client, 1, new Date());
   const rows = await query(`SELECT content FROM drip.sent_messages WHERE conversation_id=78`);
   assert.equal(rows.length, 1);

@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Tag, AlertCircle, Users, Send } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import useRequestScope from '../lib/useRequestScope.js';
+import { Tag, AlertCircle, Users, Send, Loader2 } from 'lucide-react';
 import Modal from './ui/Modal.jsx';
 import Button from './ui/Button.jsx';
 import Dropdown from './ui/Dropdown.jsx';
@@ -36,7 +37,8 @@ const M = {
     targetSeq: 'רצף יעד',
     selectSeqPlaceholder: 'בחרו רצף…',
     selectSeqAria: 'בחירת רצף',
-    noActiveSeqs: 'אין רצפים פעילים — הפעילו רצף קודם בלשונית "רצפים".',
+    seqHint: 'מוצגים רק רצפים שפתוחים לצירוף לידים חדשים.',
+    noEnrollingSeqs: 'אין רצף שפתוח לצירוף לידים חדשים — הפעילו "צירוף לידים חדשים" ברצף בלשונית "רצפים".',
     bulkWarnContacts: 'אנשי קשר עם התווית',
     bulkWarnReceive: 'יקבלו את הרצף',
     bulkWarnSend: 'הפעולה תתחיל לשלוח להם הודעות WhatsApp.',
@@ -62,7 +64,8 @@ const M = {
     targetSeq: 'Target sequence',
     selectSeqPlaceholder: 'Select sequence…',
     selectSeqAria: 'Select sequence',
-    noActiveSeqs: 'No active sequences — enable a sequence first in the "Sequences" tab.',
+    seqHint: 'Only sequences that are open to new enrolments are listed.',
+    noEnrollingSeqs: 'No sequence is open to new enrolments — turn on "Enrol new leads" for a sequence in the "Sequences" tab.',
     bulkWarnContacts: 'contacts with the label',
     bulkWarnReceive: 'will receive the sequence',
     bulkWarnSend: 'This will start sending them WhatsApp messages.',
@@ -78,37 +81,49 @@ export default function BulkEnrollModal({ open, onClose, accountId, sequences, o
   const [running, setRunning] = useState(false);
   const [error, setError] = useState('');
   const [result, setResult] = useState(null);
+  const runningRef = useRef(false);
+  const beginLoad = useRequestScope(`${accountId}:${open}`);
+  const beginRun = useRequestScope(`${accountId}:${open}`);
 
   // טעינת התוויות בכל פתיחה (איפוס מצב)
   useEffect(() => {
     if (!open || accountId == null) return;
+    const current = beginLoad();
+    setLabels([]);
     setLoadingLabels(true);
     setError('');
     setResult(null);
     setLabel('');
     setSeqKey('');
     listLabels(accountId)
-      .then(setLabels)
-      .catch((e) => setError(e.message || translate(M, 'errLoadLabels')))
-      .finally(() => setLoadingLabels(false));
-  }, [open, accountId]);
+      .then((data) => { if (current()) setLabels(data || []); })
+      .catch((e) => { if (current()) setError(e.message || translate(M, 'errLoadLabels')); })
+      .finally(() => { if (current()) setLoadingLabels(false); });
+  }, [open, accountId, beginLoad]);
 
-  const enabledSeqs = useMemo(() => (sequences || []).filter((s) => s.enabled), [sequences]);
+  // ⚠️ `enabled` הוא נגזרת (enrollEnabled || sendEnabled) — רצף שנסגר לצירוף לידים חדשים
+  // אבל ממשיך לשלוח לקיימים נראה דרכה "פעיל", וכאן ההחלטה היא בדיוק "מי יצטרף". המנוע
+  // בודק enroll_enabled בלבד (reconcile.js), ולכן זה גם המסנן היחיד הנכון כאן.
+  const enrollingSeqs = useMemo(() => (sequences || []).filter((s) => s.enrollEnabled), [sequences]);
   const selectedLabel = labels.find((l) => l.label === label);
-  const selectedSeq = enabledSeqs.find((s) => s.key === seqKey);
+  const selectedSeq = enrollingSeqs.find((s) => s.key === seqKey);
   const count = selectedLabel?.count || 0;
 
   const run = async () => {
-    if (!label || !seqKey) return;
+    if (!selectedLabel || !selectedSeq || count === 0 || runningRef.current) return;
+    runningRef.current = true;
+    const current = beginRun();
     setRunning(true);
     setError('');
     try {
       const res = await bulkEnroll(label, seqKey, accountId);
+      if (!current()) return;
       setResult(res);
       onDone?.();
     } catch (e) {
-      setError(e.message || translate(M, 'errAssign'));
+      if (current()) setError(e.message || translate(M, 'errAssign'));
     } finally {
+      runningRef.current = false;
       setRunning(false);
     }
   };
@@ -119,7 +134,7 @@ export default function BulkEnrollModal({ open, onClose, accountId, sequences, o
   ];
   const seqOptions = [
     { value: '', label: t('selectSeqOption') },
-    ...enabledSeqs.map((s) => ({ value: s.key, label: s.name || s.key })),
+    ...enrollingSeqs.map((s) => ({ value: s.key, label: s.name || s.key })),
   ];
 
   const footer = result ? (
@@ -135,7 +150,7 @@ export default function BulkEnrollModal({ open, onClose, accountId, sequences, o
         icon={Send}
         onClick={run}
         loading={running}
-        disabled={!label || !seqKey || count === 0}
+        disabled={!selectedLabel || !selectedSeq || count === 0 || loadingLabels}
       >
         {t('assign')} {count > 0 ? t('contactsN', { count }) : ''}
       </Button>
@@ -145,7 +160,7 @@ export default function BulkEnrollModal({ open, onClose, accountId, sequences, o
   return (
     <Modal
       open={open}
-      onClose={onClose}
+      onClose={running ? undefined : onClose}
       title={t('title')}
       variant="center"
       size="md"
@@ -181,12 +196,19 @@ export default function BulkEnrollModal({ open, onClose, accountId, sequences, o
               value={label}
               onChange={setLabel}
               options={labelOptions}
-              disabled={loadingLabels}
+              disabled={loadingLabels || running}
               placeholder={t('selectLabelPlaceholder')}
               ariaLabel={t('selectLabelAria')}
             />
-            <p className="mt-1 text-xs text-n-slate-11">
-              {loadingLabels ? t('loadingLabels') : t('labelHint')}
+            <p className="mt-1 flex items-center gap-1.5 text-xs text-n-slate-11">
+              {loadingLabels ? (
+                <>
+                  <Loader2 size={12} className="animate-spin" aria-hidden="true" />
+                  {t('loadingLabels')}
+                </>
+              ) : (
+                t('labelHint')
+              )}
             </p>
           </div>
 
@@ -194,16 +216,19 @@ export default function BulkEnrollModal({ open, onClose, accountId, sequences, o
             <p className="mb-1.5 text-sm font-medium text-n-slate-12">{t('targetSeq')}</p>
             <Dropdown
               value={seqKey}
+              disabled={running}
               onChange={setSeqKey}
               options={seqOptions}
               placeholder={t('selectSeqPlaceholder')}
               ariaLabel={t('selectSeqAria')}
             />
-            {enabledSeqs.length === 0 ? (
+            {enrollingSeqs.length === 0 ? (
               <p className="mt-1 text-xs text-n-amber-11">
-                {t('noActiveSeqs')}
+                {t('noEnrollingSeqs')}
               </p>
-            ) : null}
+            ) : (
+              <p className="mt-1 text-xs text-n-slate-11">{t('seqHint')}</p>
+            )}
           </div>
 
           {label && seqKey && count > 0 ? (

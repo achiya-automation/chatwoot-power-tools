@@ -76,6 +76,117 @@ export function atJerusalemHour(ref, hour) {
   return new Date(Date.UTC(+p.year, +p.month - 1, +p.day, hour, 0, 0) - offsetMs);
 }
 
+/**
+ * The instant a no-send period that is open at `now` ends — quiet hours and/or the
+ * shabbat/yom-tov window, whichever ends LAST. null when nothing is blocking now.
+ *
+ * The reconciler used to just `return` from a blocked send, leaving next_send_at in the
+ * past. Every blocked lead therefore stayed due and they ALL fired together the moment
+ * the window closed — a synchronised burst at 08:00, which is exactly the shape Meta reads
+ * as spam. Rescheduling to the window edge (plus jitter, at the call site) spreads them.
+ *
+ * @param {object}  opts            - same shape as isNoSendNow
+ * @param {Date}    opts.now
+ * @param {Array}   [opts.windows]
+ * @param {boolean} [opts.skipShabbat]
+ * @param {string}  [opts.quietStart] - HH:MM
+ * @param {string}  [opts.quietEnd]   - HH:MM
+ * @returns {Date|null}
+ */
+/**
+ * The gate arguments for one enrollment — and the one place that decides whether quiet
+ * hours apply to it at all.
+ *
+ * ⭐ THE FIRST MESSAGE IGNORES QUIET HOURS. It is not a broadcast: it is the reply to the
+ * form the lead filled in a minute ago, which is the purest "Timely" Meta defines — the
+ * person is waiting for an answer RIGHT NOW. A 21:12 lead held until 08:00 the next morning
+ * is a lead who already called someone else.
+ *
+ * And the quiet window was buying nothing there: every later step carries its own
+ * `send_hour` (9:00–19:00), so it can't land at night anyway. Quiet hours were paying their
+ * whole cost on the one message that must never wait, and protecting no one.
+ *
+ * ⛔ SHABBAT IS NEVER BYPASSED — not even for the first message. A marketing message on
+ * shabbat is not a delivery statistic, it is an insult, and this audience keeps shabbat.
+ *
+ * ⭐ ירושה מהחשבון (07.08.2026). לרצף בלי שעות שקט משלו אין הגנה — וזו הייתה ברירת
+ * המחדל של כל רצף שנוצר. עכשיו הוא יורש את החלון שהוגדר פעם אחת ברמת החשבון
+ * (drip.compliance.quiet_start_hour/quiet_end_hour), כך שהגדרה אחת באמת מכסה הכול.
+ * רצף שכן הגדיר לעצמו — גובר, כי חריגה מפורשת חייבת לנצח ברירת מחדל.
+ *
+ * @param {{skip_shabbat:boolean, quiet_start:string, quiet_end:string}} seq
+ * @param {number} currentStep - the step about to be sent (1 = the lead's first message)
+ * @param {{quiet_start_hour:number, quiet_end_hour:number}} [accountDefaults]
+ */
+export const gateFor = (seq, currentStep, now, windows, accountDefaults = null) => {
+  const inherited = accountQuietWindow(accountDefaults);
+  const quietStart = seq.quiet_start || inherited?.start;
+  const quietEnd = seq.quiet_end || inherited?.end;
+  return {
+    now,
+    windows,
+    skipShabbat: seq.skip_shabbat,
+    ...(Number(currentStep) === 1 ? {} : { quietStart, quietEnd }),
+  };
+};
+
+/**
+ * שעות השקט של החשבון כ-HH:MM, או null כשאין.
+ * ‎drip.compliance שומר שעות שלמות; start === end פירושו "כבוי" (ראה DEFAULTS).
+ */
+export function accountQuietWindow(settings) {
+  if (!settings) return null;
+  const qs = Number(settings.quiet_start_hour);
+  const qe = Number(settings.quiet_end_hour);
+  if (!Number.isFinite(qs) || !Number.isFinite(qe) || qs === qe) return null;
+  const hh = (h) => String(h).padStart(2, '0') + ':00';
+  return { start: hh(qs), end: hh(qe) };
+}
+
+export function quietWindowEnd({ now, windows, skipShabbat = false, quietStart, quietEnd } = {}) {
+  const ends = [];
+
+  if (quietStart && quietEnd) {
+    const { hm } = parts(now);
+    if (inQuiet(hm, quietStart, quietEnd)) {
+      // quietEnd is a Jerusalem wall-clock HH:MM. It is today's instance when it still
+      // lies ahead of us today, otherwise tomorrow's (the cross-midnight 22:00→08:00 case).
+      const [h, m] = String(quietEnd).split(':').map(Number);
+      let end = atJerusalemHour(now, h);
+      if (m) end = new Date(end.getTime() + m * 60_000);
+      if (end <= now) end = new Date(end.getTime() + 86_400_000);
+      ends.push(end);
+    }
+  }
+
+  if (skipShabbat) {
+    const fresh = Array.isArray(windows)
+      && windows.some((w) => new Date(w.ends_at).getTime() >= now.getTime());
+    if (fresh) {
+      for (const w of windows) {
+        const s = new Date(w.starts_at).getTime();
+        const e = new Date(w.ends_at).getTime();
+        if (now.getTime() >= s && now.getTime() < e) ends.push(new Date(e));
+      }
+    } else {
+      // 🔒 אותה נפילה סגורה בדיוק כמו ב-isNoSendNow, שחסמה שישי מ-16:00 ושבת כולה — ובלי
+      // התאמה כאן הפונקציה החזירה null, ה-reconciler לא עדכן next_send_at בכלל, וההרשמה
+      // נשארה עם זמן בעבר: כל טיק (60 שניות) בוחר אותה מחדש לאורך כל השבת, ובצאת השבת
+      // כולן מגיעות בבת אחת בלי הפיזור שנועד למנוע בדיוק את זה.
+      // ‏isNoSendNow חוסם את שבת כולה, ולכן סוף החלון השמרני הוא ראשון ב-00:00 בירושלים.
+      const { wd, hm } = parts(now);
+      if (wd === 'Sat' || (wd === 'Fri' && hm >= '16:00')) {
+        let end = atJerusalemHour(now, 0);
+        while (end <= now || jerusalemDow(end) !== 0) end = new Date(end.getTime() + 86_400_000);
+        ends.push(end);
+      }
+    }
+  }
+
+  if (!ends.length) return null;
+  return new Date(Math.max(...ends.map((d) => d.getTime())));
+}
+
 // JS getDay()-style weekday (0=Sun .. 6=Sat) in Jerusalem.
 const DOW = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
 export const jerusalemDow = (date) =>

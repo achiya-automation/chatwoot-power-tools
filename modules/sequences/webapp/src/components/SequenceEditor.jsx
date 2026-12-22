@@ -1,4 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import useRequestScope from '../lib/useRequestScope.js';
+import { templateParamCount } from '../lib/sequenceDraft.js';
+import { UploadStatusContext, useUploadStatus } from '../lib/uploadStatus.js';
 import {
   Plus,
   Trash2,
@@ -18,6 +21,7 @@ import {
   CheckCircle2,
   X,
   Film,
+  Flame,
 } from 'lucide-react';
 import Modal from './ui/Modal.jsx';
 import Button from './ui/Button.jsx';
@@ -26,10 +30,11 @@ import Dropdown from './ui/Dropdown.jsx';
 import Switch from './ui/Switch.jsx';
 import Card from './ui/Card.jsx';
 import TemplatePicker from './ui/TemplatePicker.jsx';
+import VariableRow from './ui/VariableRow.jsx';
 import MessageBubble from './ui/MessageBubble.jsx';
 import SequencePreview from './SequencePreview.jsx';
 import { useToast } from './ui/Toast.jsx';
-import { uploadMedia } from '../api/sequencesApi.js';
+import { uploadMedia, createBurnTemplate } from '../api/sequencesApi.js';
 import { validateWhatsAppMedia, formatBytes, acceptFor, WA_MEDIA } from '../lib/waMedia.js';
 import { needsTranscode } from '../lib/videoCompress.js';
 import { compressVideo, isCompressionSupported, terminateCompression } from '../lib/videoCompressRunner.js';
@@ -58,13 +63,9 @@ import { translate } from '../i18n.js';
  * סיכום משך הרצף, קיפול שלבים (accordion), שמירה ב-Cmd/Ctrl+S.
  */
 
-const VAR_RE = /\{\{\s*\d+\s*\}\}/g;
-
 // מילון co-located (he/en) — משותף לכל רכיבי המשנה בקובץ.
 const M = {
   he: {
-    // בורר שדות מערכת (VariableRow)
-    sysFirstName: 'שם פרטי', sysFullName: 'שם מלא', sysPhone: 'טלפון', sysEmail: 'אימייל', sysCustom: 'ערך מותאם אישית',
     // מרווחים מוכנים (StepCard)
     presetNow: 'מיד', presetHour: 'שעה', preset4h: '4 שעות', presetDay: 'יום', preset3d: '3 ימים', presetWeek: 'שבוע',
     // חזרה (TimingExtras)
@@ -79,6 +80,8 @@ const M = {
     stopTitle: 'עצירה כשהנמען מגיב', stopDesc: 'הרצף ייעצר אוטומטית אם הנמען שולח הודעה',
     shabbatTitle: 'אל תשלח בשבת ובחגים', shabbatDesc: 'ההודעות יושהו אוטומטית בשבתות ובימי חג (שעון ישראל)',
     quietHours: 'שעות שקט (לא נשלחות הודעות)', quietStart: 'מתחילות', quietEnd: 'מסתיימות',
+    quietInherits: 'ריק — הרצף משתמש בשעות השקט של החשבון (הגדרות ← ציות).',
+    quietOverrides: 'הרצף הזה חורג משעות השקט של החשבון.',
     // שלבים
     stepsHeading: 'שלבי הרצף ({count})', expandAll: 'הרחב הכול', collapseAll: 'כווץ הכול',
     fullPreview: 'תצוגה מלאה', addStep: 'הוסף שלב',
@@ -92,6 +95,12 @@ const M = {
     dupStep: 'שכפול שלב', moveUp: 'הזז למעלה', moveDown: 'הזז למטה', delStep: 'מחיקת שלב',
     expandStep: 'הרחבת השלב', collapseStep: 'כיווץ השלב',
     templateLabel: 'תבנית הודעה', gapLabel: 'מרווח מהשלב הקודם:',
+    // עותק שריפה (תבנית לנמענות רוויות)
+    burnLabel: 'תבנית לנמענות רוויות', burnBadge: 'עותק שריפה',
+    burnNone: 'ללא — נמענת רוויה תמתין', burnCreate: 'צור עותק', burnCreating: 'יוצר…',
+    burnHint: 'עותק זהה בתוכן. נמענת שהגיעה לתקרת מטא מקבלת אותו במקום — כדי שהכשלים ייפלו עליו ולא ישרפו את התבנית הנקייה. רוב הרשימות הנקיות לא צריכות עותק.',
+    burnCreated: 'העותק "{name}" נוצר ונשלח לאישור מטא', burnFailed: 'יצירת העותק נכשלה',
+    burnPending: 'ממתין לאישור', burnStatusClean: 'דרך הנקייה', burnStatusBurn: 'דרך העותק',
     waitDays: 'המתנה (ימים)', waitHours: 'המתנה (שעות)',
     whenToSend: 'מתי לשלוח את ההודעה',
     condAlways: 'תמיד', condNoReply: 'רק אם הנמען לא הגיב', condReplied: 'רק אם הנמען הגיב',
@@ -115,7 +124,7 @@ const M = {
     compressFailed: 'דחיסת הסרטון נכשלה', uploadFailed: 'העלאה נכשלה', compressCancelled: 'הדחיסה בוטלה',
     stageProbe: 'בודק את הסרטון…', stageLoad: 'טוען מנוע דחיסה (פעם ראשונה)…', stageEncode: 'מכווץ סרטון…', stageRetry: 'משפר עוד קצת…', stageDefault: 'מעבד…',
     mediaHeader: '{label} בכותרת (header)',
-    mediaUploaded: 'המדיה הועלתה — הקישור נוצר ונזכר אוטומטית ✓',
+    mediaUploaded: 'המדיה הועלתה — הקישור נוצר ונזכר אוטומטית',
     replace: 'החלפה', remove: 'הסרה',
     localProcessing: 'הכל רץ במחשב שלך — אפס עומס על השרת. אפשר להמתין כמה שניות.',
     uploadAria: 'העלאת {label}', uploading: 'מעלה…',
@@ -123,13 +132,10 @@ const M = {
     linkAuto: 'הקישור ייווצר אוטומטית · מקסימום {max}', videoAutoCompress: ' · סרטון גדול יכווץ אוטומטית בדפדפן',
     hideManualLink: 'הסתר קישור ידני', showManualLink: 'או הדבקת קישור ידני',
     invalidHttps: 'נדרש קישור https תקין',
-    // VariableRow
-    varRowLabel: 'משתנה {n} — ערך:', varSelectAria: 'ערך למשתנה {n}', varCustomAria: 'ערך מותאם למשתנה {n}', freeText: 'טקסט חופשי',
     // MessagePreview
     preview: 'תצוגה מקדימה',
   },
   en: {
-    sysFirstName: 'First name', sysFullName: 'Full name', sysPhone: 'Phone', sysEmail: 'Email', sysCustom: 'Custom value',
     presetNow: 'Immediately', presetHour: '1 hour', preset4h: '4 hours', presetDay: '1 day', preset3d: '3 days', presetWeek: '1 week',
     repeatDay: 'Every day', repeatWeek: 'Every week', repeatMonth: 'Every month',
     mediaImage: 'Image', mediaVideo: 'Video', mediaDocument: 'Document', mediaGeneric: 'Media',
@@ -139,6 +145,8 @@ const M = {
     stopTitle: 'Stop when the recipient replies', stopDesc: 'The sequence stops automatically if the recipient sends a message',
     shabbatTitle: "Don't send on Shabbat and holidays", shabbatDesc: 'Messages are paused automatically on Shabbat and holidays (Israel time)',
     quietHours: 'Quiet hours (no messages sent)', quietStart: 'Start', quietEnd: 'End',
+    quietInherits: 'Empty — this sequence uses the account quiet hours (Settings → Compliance).',
+    quietOverrides: 'This sequence overrides the account quiet hours.',
     stepsHeading: 'Sequence steps ({count})', expandAll: 'Expand all', collapseAll: 'Collapse all',
     fullPreview: 'Full preview', addStep: 'Add step',
     durationPrefix: 'Sequence duration:', durationSuffix: 'from enrollment to the last message',
@@ -150,6 +158,11 @@ const M = {
     dupStep: 'Duplicate step', moveUp: 'Move up', moveDown: 'Move down', delStep: 'Delete step',
     expandStep: 'Expand step', collapseStep: 'Collapse step',
     templateLabel: 'Message template', gapLabel: 'Gap from the previous step:',
+    burnLabel: 'Template for saturated recipients', burnBadge: 'burn copy',
+    burnNone: 'None — a saturated recipient waits', burnCreate: 'Create copy', burnCreating: 'Creating…',
+    burnHint: 'An identical copy. A recipient who hit Meta’s cap gets it instead — so the failures land on it, not on the clean template. Most clean lists need no copy.',
+    burnCreated: 'Copy "{name}" created and sent to Meta for approval', burnFailed: 'Failed to create the copy',
+    burnPending: 'awaiting approval', burnStatusClean: 'via clean', burnStatusBurn: 'via copy',
     waitDays: 'Wait (days)', waitHours: 'Wait (hours)',
     whenToSend: 'When to send the message',
     condAlways: 'Always', condNoReply: "Only if the recipient hasn't replied", condReplied: 'Only if the recipient replied',
@@ -170,7 +183,7 @@ const M = {
     compressFailed: 'Video compression failed', uploadFailed: 'Upload failed', compressCancelled: 'Compression cancelled',
     stageProbe: 'Checking the video…', stageLoad: 'Loading the compression engine (first time)…', stageEncode: 'Compressing video…', stageRetry: 'Improving a bit more…', stageDefault: 'Processing…',
     mediaHeader: '{label} in the header',
-    mediaUploaded: 'Media uploaded — the link was created and remembered automatically ✓',
+    mediaUploaded: 'Media uploaded — the link was created and remembered automatically',
     replace: 'Replace', remove: 'Remove',
     localProcessing: 'Everything runs on your computer — zero server load. It may take a few seconds.',
     uploadAria: 'Upload {label}', uploading: 'Uploading…',
@@ -178,30 +191,9 @@ const M = {
     linkAuto: 'The link is created automatically · max {max}', videoAutoCompress: ' · a large video is compressed automatically in the browser',
     hideManualLink: 'Hide manual link', showManualLink: 'Or paste a manual link',
     invalidHttps: 'A valid https link is required',
-    varRowLabel: 'Variable {n} — value:', varSelectAria: 'Value for variable {n}', varCustomAria: 'Custom value for variable {n}', freeText: 'Free text',
     preview: 'Preview',
   },
 };
-
-/*
- * משתני התבנית יכולים למפות לשדה מערכת (מוחלף בערך האמיתי של הליד בזמן שליחה)
- * או לערך מותאם אישית (טקסט חופשי). אחסון ב-step.params[i]:
- *   שדה מערכת → המחרוזת '@first_name' / '@name' / '@phone' / '@email'
- *   מותאם     → הטקסט המילולי (כולל ריק)
- * (התוויות מתורגמות ב-VariableRow דרך t; כאן נשמר רק מזהה השדה + מפתח התווית.)
- */
-const SYSTEM_FIELDS = [
-  { value: '@first_name', labelKey: 'sysFirstName' },
-  { value: '@name', labelKey: 'sysFullName' },
-  { value: '@phone', labelKey: 'sysPhone' },
-  { value: '@email', labelKey: 'sysEmail' },
-  { value: '@custom', labelKey: 'sysCustom' },
-];
-
-// ערך מאוחסן הוא שדה מערכת אם ורק אם הוא בדיוק אחד מהטוקנים (משמש את VariableRow)
-function isSystemField(v) {
-  return v === '@first_name' || v === '@name' || v === '@phone' || v === '@email';
-}
 
 // מרווחים נוחים מהשלב הקודם (צ'יפים) — גמיש, לצד הקלט המספרי המדויק. התווית מתורגמת ב-render.
 const DELAY_PRESETS = [
@@ -227,9 +219,7 @@ const REPEAT_UNITS = [
 
 // מספר המשתנים בתבנית — לפי params_count אם קיים, אחרת ספירת {{N}} בגוף
 function countVars(t) {
-  if (!t) return 0;
-  if (typeof t.params_count === 'number') return t.params_count;
-  return (String(t.body || '').match(VAR_RE) || []).length;
+  return templateParamCount(t);
 }
 
 // תבנית עם header מדיה (IMAGE/VIDEO/DOCUMENT) דורשת קישור (media_url) בשליחה —
@@ -241,8 +231,22 @@ function mediaHeaderFormat(t) {
   return MEDIA_FORMATS.has(f) ? f : null;
 }
 
+
+// שלבים נפתחים מקופלים כברירת מחדל — אבל רצף של שלב יחיד (רצף חדש) נפתח פרוס,
+// אחרת כל יצירת רצף מתחילה בקליק מיותר.
+function collapsedByDefault(sequence) {
+  const steps = sequence?.steps || [];
+  return new Set(steps.length > 1 ? steps.map((s) => s.id) : []);
+}
+
 export default function SequenceEditor({ open, sequence, templates = [], onSave, onClose, accountId }) {
-  const { toast } = useToast();
+  const { toast, dismiss } = useToast();
+  const undoToasts = useRef(new Set());
+  const undoScope = useRef({ sequence, open });
+  if (undoScope.current.sequence !== sequence || undoScope.current.open !== open) undoScope.current = { sequence, open };
+  const savePending = useRef(false);
+  const [pendingUploads, setPendingUploads] = useState(0);
+  const reportUpload = useCallback((delta) => setPendingUploads((n) => n + delta), []);
   const t = useT(M);
   const locale = useLocale();
   // תאריך עברי/אנגלי קצר לתצוגת "אם יתחיל היום" (ללא שעה — אומדן)
@@ -256,16 +260,23 @@ export default function SequenceEditor({ open, sequence, templates = [], onSave,
   const [saveError, setSaveError] = useState('');
   const [dragIndex, setDragIndex] = useState(null); // אינדקס השלב הנגרר
   const [dragOverIndex, setDragOverIndex] = useState(null); // אינדקס יעד הגרירה (לקו)
-  const [collapsed, setCollapsed] = useState(() => new Set()); // stepIds מקופלים
+  // stepIds מקופלים — שלבים נפתחים סגורים כברירת מחדל (כמו ציר-הזמן בפאנל השיחה:
+  // שורת-תקציר לכל שלב, קליק פותח), כדי שהעורך לא ייפתח "פרוס" על כל המסך.
+  const [collapsed, setCollapsed] = useState(() => collapsedByDefault(sequence));
   const [showPreview, setShowPreview] = useState(false); // תצוגת רצף מלא
 
   // סנכרון העותק כשנפתח רצף אחר
   useEffect(() => {
     setDraft(sequence);
     setSaveError('');
-    setCollapsed(new Set());
+    setCollapsed(collapsedByDefault(sequence));
     setShowPreview(false);
   }, [sequence]);
+
+  useEffect(() => () => {
+    undoToasts.current.forEach(dismiss);
+    undoToasts.current.clear();
+  }, [sequence, open, dismiss]);
 
   // מפת תבניות לפי שם (לקטגוריה / שפה / גוף / משתנים)
   const templateByName = useMemo(() => {
@@ -290,7 +301,7 @@ export default function SequenceEditor({ open, sequence, templates = [], onSave,
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, draft, saving]);
+  }, [open, draft, saving, pendingUploads]);
 
   if (!draft) return null;
 
@@ -321,26 +332,29 @@ export default function SequenceEditor({ open, sequence, templates = [], onSave,
 
   // מחיקת שלב עם אפשרות ביטול (Undo) — שומר את השלב ואת מיקומו, מחזיר ב-toast
   const removeStep = (stepId) => {
-    setDraft((d) => {
-      const i = d.steps.findIndex((s) => s.id === stepId);
-      if (i < 0) return d;
-      const removed = d.steps[i];
-      const steps = d.steps.filter((s) => s.id !== stepId);
-      toast({
+    const i = draft.steps.findIndex((s) => s.id === stepId);
+    if (i < 0) return;
+    const removed = draft.steps[i];
+    const scope = undoScope.current;
+    setDraft((d) => ({ ...d, steps: d.steps.filter((s) => s.id !== stepId) }));
+    // Notifications are effects, never part of a state updater (StrictMode may replay it).
+    const id = toast({
         message: translate(M, 'stepDeleted'),
         action: {
           label: translate(M, 'cancel'),
-          onClick: () =>
+          onClick: () => {
+            if (undoScope.current !== scope) return;
             setDraft((cur) => {
+              if (!cur) return cur;
               if (cur.steps.some((s) => s.id === removed.id)) return cur; // כבר הוחזר
               const next = [...cur.steps];
               next.splice(Math.min(i, next.length), 0, removed);
               return { ...cur, steps: next };
-            }),
+            });
+          },
         },
-      });
-      return { ...d, steps };
     });
+    undoToasts.current.add(id);
   };
 
   const moveStep = (index, dir) => {
@@ -405,10 +419,8 @@ export default function SequenceEditor({ open, sequence, templates = [], onSave,
         // מילוי אוטומטי של מדיה: לתבנית עם header מדיה, אם אין עדיין קישור בשלב,
         // נשתמש בקישור ש"נזכר" לתבנית הזו (t.media_url מהמנוע) — בלי צורך להזין שוב.
         const isMedia = mediaHeaderFormat(t);
-        const mediaUrl =
-          isMedia && !String(s.mediaUrl || '').trim() && t?.media_url
-            ? t.media_url
-            : s.mediaUrl;
+        const previousMedia = mediaHeaderFormat(templateByName[s.template]) === isMedia ? s.mediaUrl : '';
+        const mediaUrl = isMedia ? (String(previousMedia || '').trim() || t?.media_url || '') : '';
         return {
           ...s,
           template: name,
@@ -444,11 +456,14 @@ export default function SequenceEditor({ open, sequence, templates = [], onSave,
             !String(s.mediaUrl || '').trim()
         )
       ? t('errStepMedia')
+      : draft.steps.some((s) => mediaHeaderFormat(templateByName[s.template]) && !/^https:\/\/\S+$/i.test(String(s.mediaUrl || '').trim()))
+      ? t('invalidHttps')
       : '';
   const hasError = !!(nameError || stepsError);
 
   async function handleSave() {
-    if (hasError || saving) return;
+    if (hasError || pendingUploads || savePending.current) return;
+    savePending.current = true;
     setSaving(true);
     setSaveError('');
     try {
@@ -460,6 +475,7 @@ export default function SequenceEditor({ open, sequence, templates = [], onSave,
     } catch (e) {
       setSaveError(e.message || translate(M, 'saveFailed'));
     } finally {
+      savePending.current = false;
       setSaving(false);
     }
   }
@@ -478,23 +494,24 @@ export default function SequenceEditor({ open, sequence, templates = [], onSave,
       <Button variant="ghost" color="slate" onClick={onClose} disabled={saving}>
         {t('cancel')}
       </Button>
-      <Button variant="solid" color="blue" onClick={handleSave} loading={saving} disabled={hasError}>
+      <Button variant="solid" color="blue" onClick={handleSave} loading={saving} disabled={hasError || pendingUploads > 0}>
         {t('save')}
       </Button>
     </>
   );
 
   return (
+    <UploadStatusContext.Provider value={reportUpload}>
     <Modal
       open={open}
-      onClose={onClose}
+      onClose={saving ? undefined : onClose}
       title={sequence?.name ? t('editTitle', { name: sequence.name }) : t('newTitle')}
       variant="center"
       size="2xl"
       footer={footer}
       closeOnOverlay={false}
     >
-      <div className="flex flex-col gap-6">
+      <fieldset disabled={saving} className="m-0 min-w-0 border-0 p-0 flex flex-col gap-6">
         {/* פרטי הרצף */}
         <section className="flex flex-col gap-4">
           <Input
@@ -557,6 +574,11 @@ export default function SequenceEditor({ open, sequence, templates = [], onSave,
                 onChange={(e) => update({ quietHoursEnd: e.target.value })}
               />
             </div>
+            {/* ריק = יורש מהחשבון. בלי המשפט הזה שדה ריק נראה כמו "אין הגנה",
+                וזה בדיוק מה שהיה נכון עד 7.8 — ועכשיו כבר לא. */}
+            <p className="mt-1.5 text-xs text-n-slate-10">
+              {!draft.quietHoursStart && !draft.quietHoursEnd ? t('quietInherits') : t('quietOverrides')}
+            </p>
           </div>
         </section>
 
@@ -670,7 +692,7 @@ export default function SequenceEditor({ open, sequence, templates = [], onSave,
             <span>{saveError}</span>
           </div>
         ) : null}
-      </div>
+      </fieldset>
 
       {/* תצוגת רצף מלא — כל ההודעות כשיחת WhatsApp רציפה */}
       <SequencePreview
@@ -682,6 +704,7 @@ export default function SequenceEditor({ open, sequence, templates = [], onSave,
         duration={duration}
       />
     </Modal>
+    </UploadStatusContext.Provider>
   );
 }
 
@@ -714,6 +737,34 @@ function StepCard({
   const examples = Array.isArray(templateInfo?.examples) ? templateInfo.examples : [];
   const params = Array.isArray(step.params) ? step.params : [];
   const offsetLabel = offset ? formatOffset(offset) : t('immediate');
+
+  // עותק שריפה — בחירה מרשימה + יצירה יזומה ("צור עותק"). state מקומי לכפתור בלבד.
+  const { toast } = useToast();
+  const [burnBusy, setBurnBusy] = useState(false);
+  const [burnErr, setBurnErr] = useState('');
+  const burnOptions = useMemo(() => {
+    const names = templates.map((tp) => tp.name);
+    const opts = [{ value: '', label: t('burnNone') }, ...names.map((nm) => ({ value: nm, label: nm }))];
+    // עותק שנוצר זה עתה עדיין PENDING ולא ברשימת התבניות — מוסיפים כדי שיוצג כנבחר
+    if (step.templateBurn && !names.includes(step.templateBurn)) {
+      opts.push({ value: step.templateBurn, label: `${step.templateBurn} (${t('burnPending')})` });
+    }
+    return opts;
+  }, [templates, step.templateBurn, t]);
+  const handleCreateBurn = async () => {
+    if (!step.template || burnBusy) return;
+    setBurnErr('');
+    setBurnBusy(true);
+    try {
+      const res = await createBurnTemplate(step.template, accountId);
+      onChange({ templateBurn: res.name });
+      toast({ message: t('burnCreated', { name: res.name }), variant: 'success' });
+    } catch (e) {
+      setBurnErr(e.message || t('burnFailed'));
+    } finally {
+      setBurnBusy(false);
+    }
+  };
 
   return (
     <div
@@ -831,6 +882,47 @@ function StepCard({
                     onChange={onTemplate}
                   />
                 </div>
+
+                {/* עותק שריפה — תבנית לנמענות רוויות. בחירה מרשימה, או יצירה יזומה
+                    בלחיצה (עותק זהה בשם _burn1). המנוע מנתב רוויים לעותק — reconcile.js. */}
+                {step.template ? (
+                  <div className="sm:col-span-2 rounded-lg border border-n-amber-6 bg-n-amber-2 px-3.5 py-3">
+                    <p className="mb-2 flex flex-wrap items-center gap-1.5 text-sm font-medium text-n-slate-12">
+                      <Flame size={14} className="text-n-amber-11" aria-hidden="true" />
+                      {t('burnLabel')}
+                      <span className="rounded bg-n-amber-4 px-1.5 py-0.5 text-xxs font-medium text-n-amber-11">
+                        {t('burnBadge')}
+                      </span>
+                    </p>
+                    <div className="flex items-stretch gap-2">
+                      <div className="flex-1">
+                        <Dropdown
+                          options={burnOptions}
+                          value={step.templateBurn || ''}
+                          onChange={(v) => onChange({ templateBurn: v })}
+                          ariaLabel={t('burnLabel')}
+                        />
+                      </div>
+                      <Button
+                        variant="faded"
+                        color="amber"
+                        size="sm"
+                        icon={Copy}
+                        loading={burnBusy}
+                        onClick={handleCreateBurn}
+                      >
+                        {burnBusy ? t('burnCreating') : t('burnCreate')}
+                      </Button>
+                    </div>
+                    <p className="mt-1.5 text-xs text-n-slate-11">{t('burnHint')}</p>
+                    {burnErr ? (
+                      <p className="mt-1 flex items-center gap-1 text-xs font-medium text-n-ruby-11">
+                        <AlertCircle size={12} aria-hidden="true" />
+                        {burnErr}
+                      </p>
+                    ) : null}
+                  </div>
+                ) : null}
 
                 {/* מרווח מהשלב הקודם — צ'יפים מהירים מעל הקלט המספרי המדויק */}
                 <div className="sm:col-span-2">
@@ -979,6 +1071,7 @@ function StepCard({
               {/* מדיה — גרירה/העלאה (יוצר קישור לבד) לתבניות עם header IMAGE/VIDEO/DOCUMENT */}
               {mediaHeaderFormat(templateInfo) ? (
                 <MediaUrlField
+                  key={`${step.template}:${mediaHeaderFormat(templateInfo)}:${accountId}`}
                   format={mediaHeaderFormat(templateInfo)}
                   value={step.mediaUrl || ''}
                   accountId={accountId}
@@ -1188,7 +1281,7 @@ function MediaUrlField({ format, value, accountId, onChange }) {
   const t = useT(M);
   const label = t(MEDIA_LABEL_KEY[format] || 'mediaGeneric');
   const trimmed = String(value || '').trim();
-  const invalid = trimmed !== '' && !/^https:\/\/\S+/i.test(trimmed);
+  const invalid = trimmed !== '' && !/^https:\/\/\S+$/i.test(trimmed);
   const maxBytes = WA_MEDIA[format]?.maxBytes || 0;
   const [uploading, setUploading] = useState(false);
   const [err, setErr] = useState('');
@@ -1199,9 +1292,15 @@ function MediaUrlField({ format, value, accountId, onChange }) {
   const [stage, setStage] = useState('');
   const [sizeNote, setSizeNote] = useState('');
   const inputRef = useRef(null);
+  const beginUpload = useRequestScope(`${accountId}:${format}`);
+  const currentValue = useRef(value);
+  currentValue.current = value;
+  useUploadStatus(uploading || compressing);
 
   const handleFile = async (file) => {
-    if (!file) return;
+    if (!file || uploading || compressing) return;
+    const current = beginUpload();
+    const originalValue = value;
     setErr('');
     setSizeNote('');
     if (accountId == null) { setErr(translate(M, 'noAccountUpload')); return; }
@@ -1216,9 +1315,11 @@ function MediaUrlField({ format, value, accountId, onChange }) {
       setStage('probe');
       try {
         const r = await compressVideo(file, { onProgress: setProgress, onStage: setStage });
+        if (!current()) return;
         toUpload = r.file;
         setSizeNote(translate(M, 'compressedIn', { before: formatBytes(r.before), after: formatBytes(r.after) }));
       } catch (e) {
+        if (!current()) return;
         setCompressing(false);
         setErr(e.message || translate(M, 'compressFailed'));
         return;
@@ -1233,15 +1334,16 @@ function MediaUrlField({ format, value, accountId, onChange }) {
     setUploading(true);
     try {
       const res = await uploadMedia(toUpload, format, accountId);
-      onChange(res.url);
+      if (current() && currentValue.current === originalValue) onChange(res.url);
     } catch (e) {
-      setErr(e.message || translate(M, 'uploadFailed'));
+      if (current()) setErr(e.message || translate(M, 'uploadFailed'));
     } finally {
       setUploading(false);
     }
   };
 
   const cancelCompress = () => {
+    beginUpload();
     terminateCompression();
     setCompressing(false);
     setProgress(0);
@@ -1270,7 +1372,7 @@ function MediaUrlField({ format, value, accountId, onChange }) {
             <span className="truncate">{t('mediaUploaded')}</span>
           </span>
           <div className="flex shrink-0 items-center gap-2">
-            <button type="button" onClick={() => inputRef.current?.click()} className="text-xs font-medium text-n-blue-11 hover:underline">
+            <button type="button" disabled={busy} onClick={() => inputRef.current?.click()} className="text-xs font-medium text-n-blue-11 hover:underline">
               {t('replace')}
             </button>
             <button type="button" onClick={() => { onChange(''); setSizeNote(''); }} aria-label={t('remove')} className="text-n-slate-10 hover:text-n-ruby-11">
@@ -1302,17 +1404,25 @@ function MediaUrlField({ format, value, accountId, onChange }) {
           <p className="mt-2 text-xs text-n-blue-11">{t('localProcessing')}</p>
         </div>
       ) : (
+        /* ⛔ גרירת קובץ שני באמצע העלאה מריצה handleFile מקבילה, ומי שמסתיים אחרון מנצח —
+            כך הקובץ הלא-נכון נדבק לשלב ששולח בוואטסאפ. הגרירה נעולה כמו הלחיצה, והאזור
+            נראה מושבת כדי שהתעלמות מגרירה תהיה גלויה ולא שקטה. */
         <div
-          onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
+          onDragOver={(e) => { e.preventDefault(); if (!busy) setDragOver(true); }}
           onDragLeave={() => setDragOver(false)}
-          onDrop={(e) => { e.preventDefault(); setDragOver(false); handleFile(e.dataTransfer?.files?.[0]); }}
+          onDrop={(e) => { e.preventDefault(); setDragOver(false); if (!busy) handleFile(e.dataTransfer?.files?.[0]); }}
           onClick={() => !busy && inputRef.current?.click()}
-          onKeyDown={(e) => { if ((e.key === 'Enter' || e.key === ' ') && !busy) inputRef.current?.click(); }}
+          onKeyDown={(e) => { if ((e.key === 'Enter' || e.key === ' ') && !busy) { e.preventDefault(); inputRef.current?.click(); } }}
           role="button"
           tabIndex={0}
+          aria-disabled={busy || undefined}
           aria-label={t('uploadAria', { label })}
-          className={`flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-lg border-2 border-dashed px-3 py-5 text-center outline-none transition-colors focus-visible:border-n-brand ${
-            dragOver ? 'border-n-brand bg-n-brand/5' : 'border-n-amber-7 bg-n-alpha-1 hover:bg-n-alpha-2'
+          className={`flex flex-col items-center justify-center gap-1.5 rounded-lg border-2 border-dashed px-3 py-5 text-center outline-none transition-colors focus-visible:border-n-brand ${
+            busy
+              ? 'cursor-not-allowed border-n-weak bg-n-alpha-1 opacity-60'
+              : dragOver
+                ? 'cursor-pointer border-n-brand bg-n-brand/5'
+                : 'cursor-pointer border-n-amber-7 bg-n-alpha-1 hover:bg-n-alpha-2'
           }`}
         >
           {uploading ? (
@@ -1365,47 +1475,6 @@ function MediaUrlField({ format, value, accountId, onChange }) {
           placeholder="https://example.com/media.jpg"
           onChange={(e) => onChange(e.target.value)}
           error={invalid ? t('invalidHttps') : ''}
-        />
-      ) : null}
-    </div>
-  );
-}
-
-/*
- * VariableRow — שורת משתנה: בורר שדה (שם/טלפון/אימייל/מותאם) + קלט טקסט
- * שמופיע רק כשנבחר "ערך מותאם אישית". אחסון ב-params[i]:
- *   שדה מערכת → '@name' / '@phone' / '@email'
- *   מותאם     → הטקסט המילולי
- */
-function VariableRow({ index, value, example, onChange }) {
-  const t = useT(M);
-  const custom = !isSystemField(value);
-  // הערך לבורר: '@name'/'@phone'/'@email' או '@custom' כשזה ערך מותאם
-  const selectValue = custom ? '@custom' : value;
-  // תוויות שדות המערכת מתורגמות כאן (המזהים קבועים ב-SYSTEM_FIELDS)
-  const options = SYSTEM_FIELDS.map((f) => ({ value: f.value, label: t(f.labelKey) }));
-
-  const onSelect = (v) => {
-    // מעבר לשדה מערכת → מאחסנים את הטוקן; מעבר ל"מותאם" → מתחילים מטקסט ריק
-    onChange(v === '@custom' ? '' : v);
-  };
-
-  return (
-    <div>
-      <label className="mb-1.5 block text-sm font-medium text-n-slate-12">{t('varRowLabel', { n: index + 1 })}</label>
-      <Dropdown
-        options={options}
-        value={selectValue}
-        onChange={onSelect}
-        ariaLabel={t('varSelectAria', { n: index + 1 })}
-      />
-      {custom ? (
-        <Input
-          className="mt-2"
-          aria-label={t('varCustomAria', { n: index + 1 })}
-          value={value}
-          placeholder={example || t('freeText')}
-          onChange={(e) => onChange(e.target.value)}
         />
       ) : null}
     </div>
