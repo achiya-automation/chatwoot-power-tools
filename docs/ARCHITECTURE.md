@@ -133,7 +133,9 @@ and the operator should make that call explicitly.
 - Reads all configuration from environment variables only
   (`modules/sequences/engine/src/config.js`): `DATABASE_URL`, `CHATWOOT_BASE_URL`,
   `PUBLIC_BASE_URL`, `PORT`, `RECONCILE_INTERVAL`, `MEDIA_DIR`, plus a few tunable safety
-  caps (`MAX_SENDS_PER_TICK`, `SPREAD_WINDOW_MS`).
+  caps (`MAX_SENDS_PER_TICK`, `SPREAD_WINDOW_MS`, `STUCK_LOOP_MS`). The last one is how long a
+  single round of the send loop may run, an hour by default: past it the round hangs, and the
+  engine exits so that Docker starts it again.
   Cross-account authority comes only from Chatwoot's native `SuperAdmin` user type; an
   administrator of account 1 is not treated as a platform administrator. There is no
   hardcoded domain or fallback anywhere in this path —

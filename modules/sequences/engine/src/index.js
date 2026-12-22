@@ -276,8 +276,17 @@ async function tick() {
 // קריאה שתקועה מול מטא), ובלי הנעילה טיק חדש נערם מעליו: כל אחד תופס חיבורים מבריכה
 // של 5, עד שגם הפאנל מפסיק להגיב.
 const idleLoop = { isRunning: () => false };
+// A round that hangs (a database connection that died without a word is enough) holds the loop for ever:
+// nothing is sent any more, and the health route still answers. A new process is the cure, and Docker
+// starts one (`restart: unless-stopped`). It is also what an operator can see.
 const dripLoop = sequencesEnabled
-  ? startLoop(config.reconcileIntervalMs, '[drip]', tick)
+  ? startLoop(config.reconcileIntervalMs, '[drip]', tick, {
+    stuckMs: config.stuckLoopMs,
+    onStuck: () => {
+      console.error(`[drip] one round of the send loop is still running after ${Math.round(config.stuckLoopMs / 1000)}s`);
+      shutdown('stuck send loop');
+    },
+  })
   : idleLoop;
 
 // ── תצפית על דירוג האיכות של כל המספרים ──────────────────────────────────

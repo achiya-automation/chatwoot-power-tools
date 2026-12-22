@@ -309,7 +309,7 @@ export function createApp(config) {
         const mime = String(req.headers['content-type'] || '');
         let origName = String(req.headers['x-filename'] || '');
         try { origName = decodeURIComponent(origName); } catch { /* keep raw */ }
-        upload = await receiveUpload(req, mediaDir);
+        upload = await receiveUpload(req, mediaDir, accountId);
         const { size: byteSize, sha256 } = upload;
 
         const v = validateWhatsAppMedia({ format, mime, byteSize }, locale);
@@ -385,7 +385,7 @@ export function createApp(config) {
           return res.status(400).json({ ok: false, error: 'account_id and inbox_id required' });
         }
         const mime = String(req.headers['content-type'] || '');
-        upload = await receiveUpload(req, mediaDir);
+        upload = await receiveUpload(req, mediaDir, accountId);
         if (!upload.size) {
           return res.status(400).json({ ok: false, error: locale === 'en' ? 'The file is empty' : 'הקובץ ריק' });
         }
@@ -399,8 +399,10 @@ export function createApp(config) {
         // "validation/meta" (a rejected file, an unavailable capability) → 400, matching
         // /drip-api/media's shape; a genuine unexpected failure (e.g. the DB read that
         // resolves the channel) falls through to 500, same as every other action's errors.
+        // The text of such a failure names our own parts (the database host, a query), so it stays
+        // in the log.
         const status = err.reasonHe ? err.status : err.metaCode != null ? 400 : 500;
-        const msg = locale !== 'en' && err.reasonHe ? err.reasonHe : err.message;
+        const msg = status === 500 ? '' : locale !== 'en' && err.reasonHe ? err.reasonHe : err.message;
         return res.status(status).json({ ok: false, error: msg || (locale === 'en' ? 'Upload failed' : 'העלאה נכשלה') });
       } finally {
         await upload?.discard();
@@ -525,6 +527,19 @@ export function createApp(config) {
     if (action === 'record_consent' || action === 'consent_by_label') {
       payload.by = String(req.dripAccess?.userId ?? 'unknown');
       delete payload.granted_at;
+    }
+
+    // Stopping marketing to a contact is open to every member. Lifting a stop is not: most of these
+    // contacts asked for it. There are two ways to lift one, set_suppression and the `force` of
+    // set_sequence. A member does not write over a stop that exists either (__addOnly), because its
+    // reason and its scope decide what it covers and whether it ends by itself.
+    if (action === 'set_suppression' || (action === 'set_sequence' && payload.force)) {
+      const admin = isTplAdmin(req.dripAccess, accountId);
+      const adds = action === 'set_suppression' && (payload.suppressed ?? true) === true;
+      if (!admin && !adds) {
+        return res.status(403).json({ ok: false, error: 'administrator role required' });
+      }
+      payload.__addOnly = !admin;
     }
 
     // Everything not explicitly listed as safe for a normal member is account-admin only.

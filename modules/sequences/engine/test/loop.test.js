@@ -51,6 +51,24 @@ test('סבב שנכשל משחרר את הנעילה ומדווח בפורמט �
     `פורמט הלוג נשמר: ${errors[0]}`);
 });
 
+test('a round that never ends is reported, once', async () => {
+  let reports = 0;
+  const loop = startLoop(10, '[test]', () => new Promise(() => {}), { stuckMs: 60, onStuck: () => { reports += 1; } });
+  await sleep(250);
+  clearInterval(loop.timer);
+  assert.equal(reports, 1);
+});
+
+test('rounds that end are not reported, however long the loop has been running', async () => {
+  let reports = 0;
+  const loop = startLoop(10, '[test]', () => sleep(50), {
+    warn: () => {}, stuckMs: 400, onStuck: () => { reports += 1; },
+  });
+  await sleep(1000);
+  clearInterval(loop.timer);
+  assert.equal(reports, 0);
+});
+
 test('isRunning משקף סבב באוויר — הכיבוי המסודר נשען עליו', async () => {
   let release;
   const loop = startLoop(10, '[drip]', () => new Promise((r) => { release = r; }));

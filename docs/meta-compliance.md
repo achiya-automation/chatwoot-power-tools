@@ -63,11 +63,12 @@ Enrollment without a consent record is refused, which closes the
 `scanInbound` runs every tick (`index.js`) and reads inbound message bodies. `isOptOut`
 matches Hebrew and English refusals at **whole-word** level, so "הסרטון" is not read as "הסר".
 Matching is deliberately biased toward detection: a missed opt-out costs a block and damages
-the number's quality rating for 7 days, while a false positive costs one lead and is
-reversible from the dashboard in a click.
+the number's quality rating for 7 days, while a false positive costs one lead and an account
+administrator can reverse it from the dashboard in a click.
 
 A match — or Meta's own `131050` — writes the contact to the suppression list. Suppressed
-contacts cannot be re-enrolled, individually or in bulk (`store.js`).
+contacts cannot be re-enrolled, individually or in bulk (`store.js`). Any member of the account
+can put a contact on the list; only an administrator can take one off it (`api.js`).
 
 Suppression distinguishes **refusal** from **saturation**: a contact who hit Meta's adaptive
 cap (`131049`) is deferred, not removed, because that cap relaxes over time and is waived
