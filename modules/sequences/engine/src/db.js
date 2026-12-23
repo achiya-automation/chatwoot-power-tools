@@ -25,6 +25,13 @@ export function getPool(config) {
 export async function query(text, params) { return (await pool.query(text, params)).rows; }
 export async function withTx(pool, fn) {
   const c = await pool.connect();
+  // The pool stops listening to a connection it has handed over. One that drops from here on is an
+  // 'error' event with no listener, and Node ends the process for that: the panel of every account and
+  // the send loop with it. The statement that was running is rejected either way, so the caller knows.
+  let lost;
+  const onError = (e) => { lost ??= e; console.error('[drip] pg connection lost inside a transaction:', e.message); };
+  c.on('error', onError);
   try { await c.query('BEGIN'); const r = await fn(c); await c.query('COMMIT'); return r; }
-  catch (e) { await c.query('ROLLBACK'); throw e; } finally { c.release(); }
+  catch (e) { await c.query('ROLLBACK').catch(() => {}); throw e; }   // the first error is the one that explains
+  finally { c.release(lost); c.off('error', onError); }
 }

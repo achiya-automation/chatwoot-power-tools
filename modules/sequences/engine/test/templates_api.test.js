@@ -290,3 +290,23 @@ test('POST /drip-api/template-example: mediaUpload capability off → 400 with t
     assert.match(body.error, /העלאת מדיה/, 'default (he) locale surfaces the Hebrew reason');
   }));
 });
+
+test('POST /drip-api/template-example: a failure of our own says nothing about our parts', async () => {
+  const fetchImpl = chatwootFetch({ id: ADMIN_UID, accounts: [{ id: ACCT, role: 'administrator' }] });
+  await query('ALTER TABLE public.channel_whatsapp RENAME TO channel_whatsapp_away');
+  try {
+    await withApp(fetchImpl, async (base) => {
+      for (const [locale, error] of [['en', 'Upload failed'], ['he', 'העלאה נכשלה']]) {
+        const res = await fetch(`${base}/drip-api/template-example?account_id=${ACCT}&inbox_id=1&locale=${locale}`, {
+          method: 'POST',
+          headers: { 'content-type': 'image/jpeg', cookie: sessionCookie() },
+          body: Buffer.from('fake-jpeg-bytes'),
+        });
+        assert.equal(res.status, 500);
+        assert.deepEqual(await res.json(), { ok: false, error });
+      }
+    });
+  } finally {
+    await query('ALTER TABLE public.channel_whatsapp_away RENAME TO channel_whatsapp');
+  }
+});

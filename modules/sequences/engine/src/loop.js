@@ -14,11 +14,22 @@
  * דילוג הוא הדבר הנכון: הסבב הבא יטפל באותה עבודה ממילא — שתי הלולאות עובדות מול
  * סמן/תור מתמשך, לא מול אירוע חד-פעמי.
  */
-export function startLoop(intervalMs, label, fn, { warn = console.warn, error = console.error } = {}) {
-  const state = { running: false, skipped: 0 };
+// Skipping is right for a round that is slow. One that never ends would be skipped for ever, without a
+// word (the skipped cycles are reported when it ends), so a round that is still running after stuckMs is
+// reported to onStuck, once.
+export function startLoop(intervalMs, label, fn, {
+  warn = console.warn, error = console.error, stuckMs = Infinity, onStuck = () => {},
+} = {}) {
+  const state = { running: false, skipped: 0, since: 0, stuck: false };
   const timer = setInterval(async () => {
-    if (state.running) { state.skipped += 1; return; }
+    if (state.running) {
+      state.skipped += 1;
+      if (!state.stuck && performance.now() - state.since > stuckMs) { state.stuck = true; onStuck(); }
+      return;
+    }
     state.running = true;
+    state.stuck = false;
+    state.since = performance.now();
     try {
       await fn();
     } catch (e) {

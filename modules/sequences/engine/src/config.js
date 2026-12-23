@@ -25,6 +25,10 @@ export function loadConfig(env = process.env) {
     chatwootBaseUrl: env.CHATWOOT_BASE_URL,
     port: Number(env.PORT || 3100),
     reconcileIntervalMs: Number(env.RECONCILE_INTERVAL || 60000),
+    // One round of the send loop that is still running after this long hangs, and the engine restarts.
+    // An hour is what the largest tier needs for a whole day's quota, over sixty rounds (spreadWindowMs
+    // below), so a single round that takes it is not a slow one.
+    stuckLoopMs: Number(env.STUCK_LOOP_MS || 3600000), // 1h
     // Safety guardrail: max template sends per account per reconcile cycle. Now only a
     // fallback for the unlimited tier — the dynamic tier throttle (meta.getDailyCap) governs
     // the real per-tick pace for every capped tier. Kept for the unlimited-tier edge case.

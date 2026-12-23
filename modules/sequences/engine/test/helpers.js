@@ -1,3 +1,5 @@
+import http from 'node:http';
+import { createApp } from '../src/api.js';
 import { runMigrations } from '../src/migrate.js';
 
 /**
@@ -123,4 +125,35 @@ export async function grantConsentToAll(pool, source = 'lead_ad') {
        SET consent_source = EXCLUDED.consent_source, consent_at = EXCLUDED.consent_at`,
     [source]
   );
+}
+
+/**
+ * One call of the panel's API, signed in as `user` with `role` in `account`.
+ * @returns {Promise<{status: number, body: object}>}
+ */
+export async function panelCall({ account, user, role }, action, payload) {
+  const app = createApp({
+    databaseUrl: process.env.DATABASE_URL_TEST,
+    chatwootBaseUrl: 'http://chatwoot.invalid',
+    fetchImpl: async () => ({
+      status: 200, json: async () => ({ id: user, accounts: [{ id: account, role }] }),
+    }),
+  });
+  const server = http.createServer(app);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const session = { 'access-token': 'test-token', client: 'test-client', uid: 'agent@example.test' };
+    const res = await fetch(`http://127.0.0.1:${server.address().port}/drip-api?account_id=${account}`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        connection: 'close',
+        cookie: `cw_d_session_info=${encodeURIComponent(JSON.stringify(session))}`,
+      },
+      body: JSON.stringify({ action, payload }),
+    });
+    return { status: res.status, body: await res.json() };
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
 }

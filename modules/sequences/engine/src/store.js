@@ -206,6 +206,7 @@ export async function handleAction(accountId, action, payload) {
     case 'consent_by_label':
       return { data: await rpcJson('drip.consent_by_label', { ...payload, account_id: accId }) };
     case 'set_suppression':
+      if (payload.__addOnly && await isSuppressed(accId, payload.contact_id)) return { data: { ok: true } };
       return { data: await rpcJson('drip.set_suppression', { ...payload, account_id: accId }) };
     case 'resume_account':
       return { data: await rpcJson('drip.resume_account', { account_id: accId }) };
@@ -249,6 +250,12 @@ const rpcJson = async (fn, obj) => {
   const rows = await query(`SELECT ${fn}($1::jsonb) AS j`, [JSON.stringify(obj)]);
   return rows[0]?.j ?? {};
 };
+
+const isSuppressed = async (accountId, contactId) => (await query(
+  `SELECT 1 FROM drip.contact_state
+    WHERE account_id = $1 AND contact_id = $2::int AND suppressed_at IS NOT NULL`,
+  [accountId, contactId]
+)).length > 0;
 
 // ── suppressed ────────────────────────────────────────────────────────────────
 // The opt-out / blocked list, with the contact's name and phone so the client can see
@@ -518,9 +525,9 @@ async function actionSetSequence(accountId, payload) {
   }
 
   // A suppressed contact cannot be (re)assigned to a sequence. Removing from a sequence
-  // (key=null) is always allowed. `force` lets an agent deliberately override — the
-  // dashboard asks for confirmation and the un-suppress is recorded — because a false
-  // positive on an opt-out keyword must be recoverable without editing the DB by hand.
+  // (key=null) is always allowed. `force` lets an administrator deliberately override (api.js
+  // refuses it from anyone else), because a false positive on an opt-out keyword must be
+  // recoverable without editing the DB by hand.
   if (key) {
     try {
       const sup = await query(

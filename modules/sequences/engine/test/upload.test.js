@@ -29,6 +29,7 @@ const pool = getPool(cfg);
 
 const MB = 1024 * 1024;
 const ACCT = 9801;
+const OTHER = 9802;
 const INBOX = 98011;
 const COOKIE = `cw_d_session_info=${encodeURIComponent(JSON.stringify({
   'access-token': 'test-token', client: 'test-client', uid: 'agent@example.test',
@@ -40,12 +41,12 @@ let base;
 let graph;          // the stand-in for the Graph API: counts what it gets, keeps nothing
 const realFetch = globalThis.fetch;
 
-/** What stays in the folder of unfinished uploads. A file may leave it a moment after the answer. */
-async function unfinished() {
+/** The folder of unfinished uploads, once it holds `n` files. A file may leave it a moment after the answer. */
+async function unfinished(n = 0) {
   let names = [];
   for (let i = 0; i < 200; i++) {
     names = await fs.promises.readdir(path.join(mediaDir, '.incoming')).catch(() => []);
-    if (!names.length) break;
+    if (names.length === n) break;
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
   return names;
@@ -60,7 +61,8 @@ const engine = (dir) => createApp({
   ...cfg,
   chatwootBaseUrl: 'http://chatwoot.invalid',
   fetchImpl: async () => ({
-    status: 200, json: async () => ({ id: 7, accounts: [{ id: ACCT, role: 'administrator' }] }),
+    status: 200,
+    json: async () => ({ id: 7, accounts: [ACCT, OTHER].map((id) => ({ id, role: 'administrator' })) }),
   }),
   mediaDir: dir,
   publicBase: 'http://127.0.0.1:1/drip',   // unreachable on purpose: warming must fail soft
@@ -236,18 +238,66 @@ test('a body over 110 MB is refused with a reason, and leaves nothing behind', a
   assert.equal(graph.got, null);
 });
 
+/** An upload that sends its first piece and then nothing. */
+async function halfway(route) {
+  const socket = net.connect(server.address().port, '127.0.0.1');
+  socket.write(`POST ${route} HTTP/1.1\r\nHost: engine.test\r\nCookie: ${COOKIE}\r\n`
+    + `Content-Type: text/plain\r\nContent-Length: ${10 * MB}\r\n\r\n`);
+  await new Promise((resolve) => socket.write(PIECE, resolve));
+  return socket;
+}
+
 test('an upload that stops in the middle holds up no other, and leaves nothing behind', async () => {
   for (const route of [MEDIA, EXAMPLE]) {
-    const socket = net.connect(server.address().port, '127.0.0.1');
-    socket.write(`POST ${route} HTTP/1.1\r\nHost: engine.test\r\nCookie: ${COOKIE}\r\n`
-      + `Content-Type: text/plain\r\nContent-Length: ${10 * MB}\r\n\r\n`);
-    await new Promise((resolve) => socket.write(PIECE, resolve));
+    const socket = await halfway(route);
     assert.equal((await send(MEDIA, 1000)).status, 200);
     socket.destroy();
     assert.deepEqual(await unfinished(), [], route);
     assert.equal((await realFetch(`${base}/drip-api/health`)).status, 200);
   }
   assert.equal((await stored()).length, 1, 'only the file that arrived whole');
+});
+
+test('five uploads of an account may wait together; another account is not held up by them', async () => {
+  const sockets = await Promise.all([MEDIA, MEDIA, MEDIA, EXAMPLE, EXAMPLE].map(halfway));
+  try {
+    assert.equal((await unfinished(5)).length, 5);
+    for (const route of [MEDIA, EXAMPLE]) {
+      const r = await send(route, 2 * MB);
+      assert.equal(r.status, 429, route);
+      assert.match(JSON.parse(r.text).error, /Too many uploads at once/);
+    }
+    assert.equal((await send(MEDIA.replace(ACCT, OTHER), 1000)).status, 200);
+
+    sockets.pop().destroy();                      // one that ends gives its place to the next
+    assert.equal((await unfinished(4)).length, 4);
+    assert.equal((await send(MEDIA, 1000, { first: 2 })).status, 200);
+  } finally {
+    for (const socket of sockets) socket.destroy();
+  }
+  assert.deepEqual(await unfinished(), []);
+});
+
+test('an upload that could take the last free gigabyte is refused, and nothing is stored', async () => {
+  const { statfs } = fs.promises;
+  let free = 1024 * MB + 110 * MB - 1;
+  fs.promises.statfs = async () => ({ bsize: 1, bavail: free });
+  try {
+    for (const route of [MEDIA, EXAMPLE]) {
+      const r = await send(route, 1000);
+      assert.equal(r.status, 507, route);
+      assert.match(JSON.parse(r.text).error, /no room on the server/);
+    }
+    assert.deepEqual(await stored(), []);
+    free += 1;
+    assert.equal((await send(MEDIA, 1000)).status, 200);
+
+    fs.promises.statfs = async () => { throw new Error('ENOSYS'); };   // not every file system can say
+    assert.equal((await send(MEDIA, 1000, { first: 2 })).status, 200);
+  } finally {
+    fs.promises.statfs = statfs;
+  }
+  assert.deepEqual(await unfinished(), []);
 });
 
 test('a full disk is an answer too, and leaves nothing behind', async () => {
